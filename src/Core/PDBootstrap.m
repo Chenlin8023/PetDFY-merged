@@ -71,6 +71,11 @@ static int PDBootReadAttempts(void) {
     NSArray *parts = [s componentsSeparatedByString:@"|"];
     // 旧格式 build.077|2 与旧 tag 不同 -> 自动清零
     if (parts.count < 2 || ![parts[0] isEqualToString:PDBuildStamp()]) return 0;
+    // build.97：冷却。距上次启动超过 10 分钟视为用户主动重试，计数清零。
+    if (parts.count >= 3) {
+        double last = [parts[2] doubleValue];
+        if (last > 0 && [[NSDate date] timeIntervalSince1970] - last > 600.0) return 0;
+    }
     return [parts[1] intValue];
 }
 
@@ -90,11 +95,15 @@ BOOL PDBootGuardAllow(void) {
     }
     int attempts = PDBootReadAttempts();
     if (attempts >= 3) {
-        // 不永久禁用：延迟 10 秒再起，避免「开机即崩 -> 安全模式」死循环，
-        // 也保证用户重新插电/注销后仍有恢复机会。
-        gPDBootStartDelay = 10;
-        PDInitLog(@"boot guard: %d attempts -> delayed start in %ds (tag=%@)",
-                  attempts, gPDBootStartDelay, PDBuildStamp());
+        // build.97：连续 3 次没活过首帧 -> 本次启动直接不跑桌宠。
+        // 目的：即使再有未知崩溃，也只会崩 3 次然后自停，不会把 SpringBoard
+        // 拖进「闪黑重启」死循环。恢复方式二选一：
+        //   · 等 10 分钟冷却后重启（PDBootReadAttempts 会自动清零）
+        //   · Filza 删掉 /var/mobile/Media/petdfy-boot.state
+        PDBootWriteAttempts(attempts + 1);
+        PDInitLog(@"boot guard: %d attempts -> SKIP this launch (safety); cooldown 600s or delete %@",
+                  attempts, kPDBootStateName);
+        return NO;
     }
     PDBootWriteAttempts(attempts + 1);
     PDInitLog(@"boot guard: allow boot, attempt=%d tag=%@", attempts + 1, PDBuildStamp());

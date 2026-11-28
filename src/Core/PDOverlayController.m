@@ -27,6 +27,10 @@
 #import "PDBoot.h"
 #import <stdarg.h>
 
+/// build.97：applyAppearance -> ai setMotion -> interrupt -> present
+/// -> presentationHandler -> applyAppearance 的重入闸（主线程使用）。
+static BOOL sPDSetMotionInFlight = NO;
+
 // [build.053] 启动/建窗/可见性诊断：写到 Filza 可读的 Media 目录。
 // 只在状态变化或失败点写，避免每秒刷盘。
 static void PDDiag(NSString *fmt, ...) {
@@ -572,7 +576,17 @@ static BOOL PDInstallCombinedArchive(void) {
             roam = [self.preferences.roam isEqualToString:@"fixed"] ? @"off" : @"free";
         }
         [motion setRoamMode:roam];
-        if (self.ai && self.ai.motion != motion) [self.ai setMotion:motion];
+        // build.97：重入闸（标志在文件作用域声明）。
+        // setMotion 内部会 interrupt -> present: -> 本控制器的 presentationHandler
+        // -> 又回到 applyAppearance，形成闭环。
+        if (self.ai && self.ai.motion != motion && !sPDSetMotionInFlight) {
+            sPDSetMotionInFlight = YES;
+            @try {
+                [self.ai setMotion:motion];
+            } @finally {
+                sPDSetMotionInFlight = NO;
+            }
+        }
         PDDiag(@"runtime applied: sound=%d roam=%@ interactive=%d ai=%d motion=%@",
                sound, roam, self.preferences.interactive, self.ai != nil, motion ? @"yes" : @"nil");
     };

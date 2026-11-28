@@ -27,6 +27,11 @@
 //
 
 #import "PDAIPetRuntime.h"
+
+
+/// build.97：setMotion: 重入闸（主线程使用，无需锁）。
+static BOOL gPDMotionSwapping = NO;
+
 #import "PDChatService.h"
 #import "PDDeviceTools.h"
 #import "PDAIAlarms.h"
@@ -1056,6 +1061,16 @@ static BOOL PDBoolArgument(id value) {
     void (^walk)(NSString *, BOOL) = (void (^)(NSString *, BOOL))[self walkCompletion];
     [self setWalkCompletion:nil];
     void (^confirm)(NSString *, BOOL) = (void (^)(NSString *, BOOL))[self confirmCompletion];
+    // build.97：重入闸。
+    // interrupt -> present: -> presentationHandler -> applyAppearance
+    //   -> [ai setMotion:motion] 会重入本方法，且此时 _motion 尚未落值，
+    //   `_motion == motion` 永远不成立 -> 无限递归 -> 主线程栈溢出 -> SpringBoard 崩。
+    // 重入时只落值立即返回，不重复 interrupt；interrupt 仍作用于旧 motion，保持原语义。
+    if (gPDMotionSwapping) {
+        _motion = motion;
+        return;
+    }
+    gPDMotionSwapping = YES;
     [self setConfirmCompletion:nil];
     [self interrupt];
     _motion = motion;
@@ -1070,6 +1085,7 @@ static BOOL PDBoolArgument(id value) {
     double snore = PDAINumber(PDAIPreference(@"SnoreSeconds", nil), 0.0);
     snore = fmax(0.0, fmin(snore, 3600.0));
     [[self motion] setSnoreSeconds:snore];
+    gPDMotionSwapping = NO;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
