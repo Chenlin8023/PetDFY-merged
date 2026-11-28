@@ -1,0 +1,85 @@
+name: rollback-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: '源码 tag（如 build-461；从该次构建的源码重新出包）'
+        required: true
+      note:
+        description: '回退原因'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  rebuild:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_tag }}
+          fetch-depth: 0
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Setup Theos
+        run: |
+          set -euo pipefail
+          export THEOS="$HOME/theos"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: Install ldid
+        run: brew install ldid dpkg xz 2>/dev/null || true
+
+      - name: Set rollback version (must be higher than current)
+        run: |
+          set -euo pipefail
+          BASE=$(grep -m1 '^Version:' control | sed 's/^Version:[[:space:]]*//' | sed 's/+.*$//')
+          NEW="${BASE}+build.${{ github.run_number }}.rb"
+          sed -i '' "s/^Version:.*/Version: $NEW/" control
+          if [ -f layout/DEBIAN/control ]; then
+            sed -i '' "s/^Version:.*/Version: $NEW/" layout/DEBIAN/control
+          fi
+          echo "VERSION=$NEW" >> "$GITHUB_ENV"
+          grep -m1 '^Version:' control
+
+      - name: Contract gates
+        run: python3 tools/check_contracts.py
+
+      - name: Build layout
+        run: bash tools/build-layout.sh
+
+      - name: Build dylibs + package
+        run: |
+          set -o pipefail
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          make clean 2>&1 | tail -3 || true
+          make package FINALPACKAGE=1 DEBUG=0 2>&1 | tee build.log
+
+      - name: Verify deb
+        run: bash tools/verify-deb.sh
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: PetDFY-rollback-${{ github.event.inputs.source_tag }}
+          path: packages/*.deb
+          if-no-files-found: error
+
+      - name: Publish rollback Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rb-${{ github.run_number }}
+          name: PetDFY rollback to ${{ github.event.inputs.source_tag }}
+          body: |
+            回退构建：${{ github.event.inputs.source_tag }}
+            原因：${{ github.event.inputs.note }}
+          files: packages/*.deb
+          fail_on_unmatched_files: true

@@ -31,6 +31,12 @@
 /// -> presentationHandler -> applyAppearance 的重入闸（主线程使用）。
 static BOOL sPDSetMotionInFlight = NO;
 
+/// build.102：桌宠拖拽后的屏幕坐标（窗口坐标，中心点）。
+/// 原来拖拽只改 motion 内部舞台坐标，宠物视图只有 58pt 见方，手指一离开视图
+/// 触摸就被取消 —— 所以只能「在一个小方块里拖」。
+static BOOL  sPDPetCustomPos = NO;
+static CGPoint sPDPetCenter = {0, 0};
+
 // [build.053] 启动/建窗/可见性诊断：写到 Filza 可读的 Media 目录。
 // 只在状态变化或失败点写，避免每秒刷盘。
 static void PDDiag(NSString *fmt, ...) {
@@ -267,7 +273,13 @@ static void PDOverlayPrefsChanged(CFNotificationCenterRef center,
             return NO;
         }
         _pet = pet;
-        PDInitLog(@"pet init: OK");
+        // build.102：拖拽移动整个宠物（触摸不会因为离开 58pt 视图而中断）
+        UIPanGestureRecognizer *movePan =
+            [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pd_movePetPan:)];
+        movePan.cancelsTouchesInView = NO;    // 保留 pet 自身的 pointerDown/Move 动画
+        movePan.maximumNumberOfTouches = 1;
+        [pet addGestureRecognizer:movePan];
+        PDInitLog(@"pet init: OK (move pan attached)");
         [_pet removeFromSuperview];
 
         pet.paused = YES;
@@ -657,6 +669,33 @@ static BOOL PDInstallCombinedArchive(void) {
     [self layoutPet];
 }
 
+#pragma mark - 拖拽移动（build.102）
+
+/// 拖拽宠物本体：pan 在手势开始时记录中心，移动时整体平移，
+/// 由 layoutPet 通过 sPDPetCenter 保持，不会被每帧重排覆盖。
+- (void)pd_movePetPan:(UIPanGestureRecognizer *)g {
+    if (!_pet || !_window) return;
+    CGPoint t = [g translationInView:_pet.superview];
+
+    if (g.state == UIGestureRecognizerStateBegan) {
+        sPDPetCustomPos = YES;
+        sPDPetCenter = _pet.center;
+        PDDiag(@"pet drag: begin center=%@", NSStringFromCGPoint(sPDPetCenter));
+    } else if (g.state == UIGestureRecognizerStateChanged) {
+        if (!sPDPetCustomPos) {
+            sPDPetCustomPos = YES;
+            sPDPetCenter = _pet.center;
+        }
+        sPDPetCenter = CGPointMake(sPDPetCenter.x + t.x, sPDPetCenter.y + t.y);
+        [g setTranslation:CGPointZero inView:_pet.superview];
+        [self layoutPet];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled) {
+        PDDiag(@"pet drag: end center=%@", NSStringFromCGPoint(sPDPetCenter));
+        [self layoutPet];
+    }
+}
+
 #pragma mark - 布局
 
 /// 786 条指令。布局桌宠（最大的方法）。
@@ -710,6 +749,15 @@ static BOOL PDInstallCombinedArchive(void) {
     }
 
     CGRect f = CGRectMake(x, y, baseW, baseH);
+    if (sPDPetCustomPos) {
+        // build.102：拖拽过就以拖拽中心为准（仍夹在窗口内）
+        double half = baseW * 0.5;
+        double cx = MAX(half, MIN(win.width - half, sPDPetCenter.x));
+        double cy = MAX(half + safe.top, MIN(win.height - half, sPDPetCenter.y));
+        sPDPetCenter = CGPointMake(cx, cy);
+        f.origin.x = cx - half;
+        f.origin.y = cy - half;
+    }
     if (!CGRectEqualToRect(_pet.frame, f)) {
         _pet.frame = f;
     }
@@ -1480,6 +1528,12 @@ static BOOL PDIsDeviceLocked(void) {
 ///   入参 x19 = sender（0x998c objc_retain_x2 后落位）；x20 = self
 ///   0x99a0 / 0x99ac / 0x99e8 三次取 sender.tag（源写法即三处 `sender.tag` 引用，此处收成一个局部量，语义等价）
 - (void)hoverPressed:(id)sender {
+    UIButton *btn = [sender isKindOfClass:[UIButton class]] ? (UIButton *)sender : nil;
+    NSString *pressedAction = nil;
+    if (btn && btn.tag >= 0 && btn.tag < (NSInteger)[self hoverActions].count) {
+        pressedAction = [self hoverActions][(NSUInteger)btn.tag];
+    }
+    PDDiag(@"hover pressed: tag=%ld action=%@", (long)(btn ? btn.tag : -1), pressedAction ?: @"?");
     if ([sender tag] < 0) return;                                        // 0x99a0-0x99b4 bl -tag → tbnz x0,#0x3f
     NSInteger tag = [sender tag];                                        // 0x99ac-0x99b8
     if ((NSUInteger)tag >= self.hoverActions.count) return;              // 0x99bc-0x99e8 b.hs（越界直接退）
@@ -1614,6 +1668,21 @@ static BOOL PDIsDeviceLocked(void) {
     self.pet.hoverPositionHandler = ^(CGPoint point, CGSize reach) {      // 0xa1e8 setHoverPositionHandler:
         [PDOverlayShared() layoutHoverButtonsAt:point reach:reach.width];          // 块体 @0xa41c-0xa458（d2 = size.width）
     };
+
+    // build.102：建完立刻按宠物位置排一次。
+    // 原来只等 pet 的 hover 回调，而长按时回调的 point 是 (0,0)，
+    // 按钮会堆在屏幕左上角/尺寸 0，看起来就是「什么都没有」或整屏怪相。
+    if (self.pet && self.root) {
+        CGRect pf = [self.pet convertRect:self.pet.bounds toView:self.root.view];
+        CGPoint center = CGPointMake(CGRectGetMidX(pf), CGRectGetMidY(pf));
+        if (isfinite(center.x) && isfinite(center.y)) {
+            [self layoutHoverButtonsAt:center reach:0];
+        }
+        PDDiag(@"hover: buttons=%lu actions=%@ center=%@",
+               (unsigned long)buttons.count,
+               [actions componentsJoinedByString:@","],
+               NSStringFromCGPoint(center));
+    }
 }
 // 一句话：锁屏/偏好/root 三道闸放行后，按 HoverButtons 顺序（默认 chat、voice）建最多 6 颗钮、tag 编号、挂到 root.view，并把「跟随位置重排」的弱引用回调装到 pet 上；hover=NO 时改为取消旧块、起 1.5s 延时收起块。
 #pragma mark - 0xc3c8 performCommand:

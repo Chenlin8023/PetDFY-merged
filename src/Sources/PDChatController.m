@@ -199,7 +199,10 @@
     self.replyBubble.backgroundColor = replyBG;
 
     // 气泡层：填充 + 描边
-    for (PDSpeechBubbleView *bubble in @[self.inputBubble, self.replyBubble]) {
+    NSMutableArray<PDSpeechBubbleView *> *bubbles = [NSMutableArray arrayWithCapacity:2];
+    if (self.inputBubble) [bubbles addObject:self.inputBubble];
+    if (self.replyBubble) [bubbles addObject:self.replyBubble];
+    for (PDSpeechBubbleView *bubble in bubbles) {
         if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
         bubble.outline.fillColor   = (bubble == self.inputBubble ? inputBG : replyBG).CGColor;
         bubble.outline.strokeColor = inputLine.CGColor;

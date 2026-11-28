@@ -25,6 +25,9 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
+      - name: Contract gates (nil literal / immutable write / constant sprite name)
+        run: python3 tools/check_contracts.py
+
       - name: Setup Theos
         run: |
           set -euo pipefail
@@ -115,6 +118,18 @@ jobs:
           name: PetDFY-deb-${{ env.VERSION }}
           path: packages/*.deb
           if-no-files-found: error
+
+      - name: Publish Release (rollback anchor)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: PetDFY ${{ env.VERSION }}
+          body: |
+            构建号：${{ github.run_number }}
+            提交：${{ github.sha }}
+            安装包见附件；回退与重编见 docs/ROLLBACK.md
+          files: packages/*.deb
+          fail_on_unmatched_files: true
 
       - name: Upload logs
         if: always()
