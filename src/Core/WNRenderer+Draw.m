@@ -264,7 +264,15 @@ static void PDDrawDiag(NSString *fmt, ...) {
         if (slot) dispatch_semaphore_signal((dispatch_semaphore_t)slot);
         if (pool) objc_autoreleasePoolPop(pool);
         NSLog(@"[PetDFY] drawInMTKView exception: %@ - %@", e.name, e.reason);
-        PDDrawDiag(@"draw exception: %@ - %@", e.name, e.reason);
+        static int sExcLogged = 0;
+        if (sExcLogged < 3) {
+            sExcLogged++;
+            NSMutableString *bt = [NSMutableString string];
+            for (NSString *frame in [e callStackSymbols]) [bt appendFormat:@"\n    %@", frame];
+            PDDrawDiag(@"draw exception[%d]: %@ - %@%@", sExcLogged, e.name, e.reason, bt);
+        } else {
+            PDDrawDiag(@"draw exception: %@ - %@", e.name, e.reason);
+        }
     }
 }
 
@@ -347,12 +355,24 @@ static void PDDrawDiag(NSString *fmt, ...) {
 
     if (texture) {
         NSMutableDictionary *live = [self liveTextures];
+        if (![live isKindOfClass:[NSMutableDictionary class]]) {
+            static BOOL loggedLive = NO;
+            if (!loggedLive) { loggedLive = YES; PDDrawDiag(@"guard: liveTextures class=%@ -> rebuilt", NSStringFromClass([live class])); }
+            live = [NSMutableDictionary dictionary];
+            [self setLiveTextures:live];
+        }
         live[name] = texture;
     }
 
     // ---- 命中蒙版缓存（仅面部层）----
     if ([self buildsInteractionPath] && isFace && texture) {
         NSMutableDictionary *hit = [self hitTextures];
+        if (![hit isKindOfClass:[NSMutableDictionary class]]) {
+            static BOOL loggedHit = NO;
+            if (!loggedHit) { loggedHit = YES; PDDrawDiag(@"guard: hitTextures class=%@ -> rebuilt", NSStringFromClass([hit class])); }
+            hit = [NSMutableDictionary dictionary];
+            [self setHitTextures:hit];
+        }
         hit[name] = @{
             @"pixels": pixels ?: [NSData data],
             @"width":  @(texture.width),
@@ -467,6 +487,12 @@ static void PDDrawDiag(NSString *fmt, ...) {
 
     // 7) 顶点缓冲池（按数据长度增长，三槽复用）
     NSMutableDictionary *posBuffers = [self livePositionBuffers];
+    if (![posBuffers isKindOfClass:[NSMutableDictionary class]]) {
+        static BOOL loggedPos = NO;
+        if (!loggedPos) { loggedPos = YES; PDDrawDiag(@"guard: livePositionBuffers class=%@ -> rebuilt", NSStringFromClass([posBuffers class])); }
+        posBuffers = [NSMutableDictionary dictionary];
+        [self setLivePositionBuffers:posBuffers];
+    }
     NSNumber *posKey = [NSNumber numberWithUnsignedLong:(unsigned long)slot];
     id<MTLBuffer> posBuffer = posBuffers[posKey];
     if ([positions isKindOfClass:[NSData class]] && positions.length > 0) {
@@ -486,6 +512,12 @@ static void PDDrawDiag(NSString *fmt, ...) {
     NSDictionary *ballInfo = info[@"ball"];
     if ([ballInfo isKindOfClass:[NSDictionary class]]) {
         NSMutableDictionary *toyBuffers = [self toyPositionBuffers];
+        if (![toyBuffers isKindOfClass:[NSMutableDictionary class]]) {
+            static BOOL loggedToy = NO;
+            if (!loggedToy) { loggedToy = YES; PDDrawDiag(@"guard: toyPositionBuffers class=%@ -> rebuilt", NSStringFromClass([toyBuffers class])); }
+            toyBuffers = [NSMutableDictionary dictionary];
+            [self setToyPositionBuffers:toyBuffers];
+        }
         id<MTLBuffer> toy = toyBuffers[posKey];
         NSUInteger toyBytes = 8 * 16;
         if (!toy || toy.length < toyBytes) {

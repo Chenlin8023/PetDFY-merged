@@ -165,13 +165,20 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     //   修正：原写「命中缓存则整层跳过 return」，实测命中后继续用该 context 绘制，
     //   只是省掉了重新分配（0x540fc 是两条分支的汇合点）。
     CGContextRef eyeCtx = NULL;
-    NSValue *cachedCtx = self.eyeContexts[cacheKey];          // 0x5408c
+    NSMutableDictionary *eyeCtxMap = self.eyeContexts;
+    if (![eyeCtxMap isKindOfClass:[NSMutableDictionary class]]) {
+        static BOOL loggedEyeMap = NO;
+        if (!loggedEyeMap) { loggedEyeMap = YES; NSLog(@"[PetDFY] guard: eyeContexts class=%@ -> rebuilt", NSStringFromClass([eyeCtxMap class])); }
+        eyeCtxMap = [NSMutableDictionary dictionary];
+        [self setEyeContexts:eyeCtxMap];
+    }
+    NSValue *cachedCtx = eyeCtxMap[cacheKey];                 // 0x5408c
     if (cachedCtx) {                                          // 0x540ac
         eyeCtx = (CGContextRef)[cachedCtx pointerValue];      // 0x5409c
     } else {
         eyeCtx = WNNewEyeContext((size_t)bw, (size_t)bh);     // 0x540b8
         if (eyeCtx) {
-            self.eyeContexts[cacheKey] = [NSValue valueWithPointer:eyeCtx];  // 0x540f0
+            eyeCtxMap[cacheKey] = [NSValue valueWithPointer:eyeCtx];  // 0x540f0
         }
     }
     if (!eyeCtx) return;

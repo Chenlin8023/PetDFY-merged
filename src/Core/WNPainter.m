@@ -149,6 +149,11 @@
 /// 保真等级：Observed（分支骨架）；具体缓存装箱类型为 Inferred
 - (CGImageRef)image:(NSString *)name {
     if (!name) return NULL;
+    if (![_images isKindOfClass:[NSMutableDictionary class]]) {
+        static BOOL logged = NO;
+        if (!logged) { logged = YES; NSLog(@"[PetDFY] guard: WNPainter _images class=%@ -> rebuilt", NSStringFromClass([_images class])); }
+        _images = [NSMutableDictionary dictionary];
+    }
 
     // 高光别名：xxx_hl → schemeInfo[@"eyeHighlights"][xxx] 或原名
     if ([name hasSuffix:@"_hl"]) {                              // hasSuffix:

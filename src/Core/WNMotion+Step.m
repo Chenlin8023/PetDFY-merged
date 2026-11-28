@@ -1082,6 +1082,7 @@ label_pose_spine:;                                       // 0x446f8
             NSArray *snapshot = [[self particles] copy];   // [0x455fc..0x455610] +0x290
             double vyDamp = exp(-4.0 * dt);                // [0x455f0..0x45650] 0xbf... 
             for (id obj in snapshot) {                     // countByEnumeratingWithState
+                if (![obj isKindOfClass:[NSMutableDictionary class]]) continue;   // build.98：粒子表若是不可变字典，写 age/x/y 会抛异常
                 NSMutableDictionary *item = (NSMutableDictionary *)obj;
                 double age  = [item[@"age"] doubleValue] + dt;      // [0x456b0..0x456c4] 0xf9cc8
                 double ix   = [item[@"x"] doubleValue];             // 0xf89a8
