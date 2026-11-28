@@ -77,7 +77,8 @@ static NSString *PDTrimSlashes(NSString *s) {
 
     // 两级根：当前主题根，其次 originals/（主题包只放 tex/ 与 feat/，
     // 服装贴图与个别共享图常常只在 originals/ 里有，必须回退过去）。
-    NSArray<NSString *> *roots = @[ [self schemeRoot], @"originals/" ];
+    NSString *schemeRoot = [self schemeRoot];
+    NSArray<NSString *> *roots = schemeRoot ? @[ schemeRoot, @"originals/" ] : @[ @"originals/" ];
 
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
 
@@ -113,7 +114,8 @@ static NSString *PDTrimSlashes(NSString *s) {
 
 - (NSString *)featurePathForName:(NSString *)name {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
-    NSArray<NSString *> *roots = @[ [self schemeRoot], @"originals/" ];
+    NSString *schemeRoot = [self schemeRoot];
+    NSArray<NSString *> *roots = schemeRoot ? @[ schemeRoot, @"originals/" ] : @[ @"originals/" ];
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
     for (NSString *root in roots) {
         [cands addObject:[root stringByAppendingFormat:@"feat/%@.png", name]];
@@ -129,7 +131,8 @@ static NSString *PDTrimSlashes(NSString *s) {
 
 - (NSString *)propPathForName:(NSString *)name {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return nil;
-    NSArray<NSString *> *roots = @[ [self schemeRoot], @"originals/" ];
+    NSString *schemeRoot = [self schemeRoot];
+    NSArray<NSString *> *roots = schemeRoot ? @[ schemeRoot, @"originals/" ] : @[ @"originals/" ];
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
     for (NSString *root in roots) {
         [cands addObject:[root stringByAppendingFormat:@"props/%@.png", name]];

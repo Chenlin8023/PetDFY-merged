@@ -175,6 +175,11 @@
 ///   0x17b4c  clearColor（输入区底色清空）
 ///   0x17b68  inputOutline.fillColor
 - (void)updateColors {
+    // build.99：视图未加载时（init -> reloadPreferences -> updateColors）
+    // inputBubble/replyBubble 还是 nil，下面的 @[...] 会抛
+    // "attempt to insert nil object" 并被 SpringBoard 当未捕获异常 abort。
+    // 这里直接跳过，viewDidLoad 里会再调一次。
+    if (!_inputBubble || !_replyBubble) return;
     BOOL dark = NO;
     if (@available(iOS 12.0, *)) {
         dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
@@ -1152,7 +1157,10 @@ static inline double PDClampD(double v, double lo, double hi) {
     if ([speech respondsToSelector:@selector(stop)]) {
         [speech performSelector:@selector(stop)];
     }
-    for (NSTimer *timer in @[[self revealTimer], [self dismissTimer], [self dictationRevealTimer]]) {
+    // build.99：三个定时器都可能为 nil，字面量组数组会抛（同类崩溃）
+    for (NSTimer *timer in @[[self revealTimer] ?: [NSNull null],
+                             [self dismissTimer] ?: [NSNull null],
+                             [self dictationRevealTimer] ?: [NSNull null]]) {
         if ([timer isKindOfClass:[NSTimer class]]) [timer invalidate];
     }
     [[NSNotificationCenter defaultCenter] removeObserver:self];

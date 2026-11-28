@@ -101,6 +101,7 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
 /// 保真等级：Observed（逐指令比对）；标注 Inferred 处给出推导链
 - (void)paintEye:(id)eye
             open:(double)open
+            side:(NSString *)side
               ix:(double)ix
               iy:(double)iy
             tilt:(double)tilt
@@ -112,8 +113,12 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     WNLiveRig *rig      = self.rig;                        // 0x53e08 rig
     NSDictionary *model = rig.sourceModel;                 // 0x53e14 sourceModel
     NSDictionary *feat  = model[@"feat"];                  // 0x53e28 cf "feat"
-    NSArray *eyeList    = feat[@"eyes"];                   // 0x53e3c cf "eyes"
-    NSDictionary *spec  = eyeList[(NSUInteger)ix];         // 0x53e4c
+    // build.99：feat.eyes 是字典 {eyeL, eyeR}，不是数组；side 由调用方按 i=0/1 传入
+    NSDictionary *eyeMap = feat[@"eyes"];
+    NSDictionary *spec = [eyeMap isKindOfClass:[NSDictionary class]] ? eyeMap[side] : nil;
+    if (![spec isKindOfClass:[NSDictionary class]]) {
+        spec = [eyeMap isKindOfClass:[NSDictionary class]] ? eyeMap[@"eyeL"] : nil;
+    }
 
     NSArray *ball   = spec[@"ball"];                       // 0x53e74
     NSArray *iris   = spec[@"iris"];                       // 0x53e8c
@@ -191,13 +196,13 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     // 修正常见误读：平移量是 (20-open, 20-ix)，iy 不参与平移，只进缓存键之外的高光定位。
     CGContextTranslateCTM(context, 20.0 - open, 20.0 - ix);  // 0x54138
 
-    CGImageRef ballImg = [self image:[@"ball" stringByAppendingString:@"_ball"]];  // 0x54140/0x54148
+    CGImageRef ballImg = [self image:[(side ?: @"eyeL") stringByAppendingString:@"_ball"]];  // 0x54140/0x54148
     [self draw:ballImg context:context rect:CGRectMake(0, 0, bw, bh)];
 
     // ── 层 2：虹膜，blend = 0x14 ─────────────────────────────────────────
     // 0x5420c mov w1,#0x14 → CGContextSetBlendMode 第 2 参
     // Inferred：0x14 == 20 == kCGBlendModeOverlay（对照 CoreGraphics 公开枚举）
-    CGImageRef irisImg = [self image:[@"iris" stringByAppendingString:@"_iris"]];  // 0x541ac
+    CGImageRef irisImg = [self image:[(side ?: @"eyeL") stringByAppendingString:@"_iris"]];  // 0x541ac
     CGContextSetBlendMode(context, kCGBlendModeOverlay);     // 0x5420c
     [self draw:irisImg context:context rect:CGRectMake(0, 0, bw, bh)];
 
@@ -205,7 +210,7 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     // 0x54278 "_hl"；0x542b0 "hl"；0x5431c "quiver"；0x54344 "scale"
     // 0x543d0 "dx"；0x54458 "dy"；0x54538 "alpha"
     // quiver 时间项：sin(time * 0.6)（常量 0xc60d0=0.6）→ 幅度 0.28（0xc5f00）
-    CGImageRef hlImg = [self image:[@"hl" stringByAppendingString:@"_hl"]];      // 0x54278
+    CGImageRef hlImg = [self image:[(side ?: @"eyeL") stringByAppendingString:@"_hl"]];      // 0x54278
     double hlScale = WNDoubleForKey(spec, @"scale", 1.0);     // 0x54344
     double hlDX    = WNDoubleForKey(spec, @"dx", 0.0);
     double hlDY    = WNDoubleForKey(spec, @"dy", 0.0);
@@ -219,7 +224,7 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     // ── 层 4：眼眶，rimFit 插值 ─────────────────────────────────────────
     // 0x54590/0x545c0 "rim"（先判空后取值）；0x545d8 "_rim"
     // 0x546a0 "eyeL" —— 左/右眼标识决定 rim 的水平镜像
-    CGImageRef rimImg = [self image:[@"rim" stringByAppendingString:@"_rim"]];   // 0x545d8
+    CGImageRef rimImg = [self image:[(side ?: @"eyeL") stringByAppendingString:@"_rim"]];   // 0x545d8
     (void)cover;    // cover 决定 rim 的可见高度（未见写入 rect，故标 UNUSED-OBSERVED）
     [self draw:rimImg context:context rect:CGRectMake(0, 0, bw, bh)];
 
@@ -227,7 +232,7 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     // 0x54b10 "_lash"；0x547a0 mov w23,#0x18 → 每步 24 字节
     // 三组常量基址：0xc6950(-0.16,-0.2) / 0xc6960(24.0,0.2) / 0xc6970(0.2,13.0)
     // 0x54794 ucvtf d1,w9 —— (highlight?1:0) 归一成 0/1 参与方向翻转
-    CGImageRef lashImg = [self image:[@"lash" stringByAppendingString:@"_lash"]]; // 0x54b10
+    CGImageRef lashImg = [self image:[(side ?: @"eyeL") stringByAppendingString:@"_lash"]]; // 0x54b10
     for (NSUInteger i = 0; i < 3; i++) {
         [self draw:lashImg
            context:context

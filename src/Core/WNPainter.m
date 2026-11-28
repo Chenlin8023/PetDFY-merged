@@ -166,14 +166,36 @@
     if (cached) return (CGImageRef)[cached pointerValue];
 
     // 未缓存：从 _url 拼路径加载
-    NSURL *fileURL = [_url URLByAppendingPathComponent:name];
+    // build.99：素材实际在 originals/schemes/<scheme>/{feat,tex}/ 下（眼/嘴精灵在 feat），
+    // 只按 _url + 裸名去找必然落空 —— 这就是「没有眼睛」的直接原因。
+    NSString *scheme = nil;
+    id rigNow = [self rig];
+    if ([rigNow respondsToSelector:@selector(scheme)]) scheme = [rigNow scheme];
+    if (![scheme isKindOfClass:[NSString class]] || scheme.length == 0) {
+        id srcModel = [rigNow respondsToSelector:@selector(sourceModel)] ? [rigNow sourceModel] : nil;
+        if ([srcModel isKindOfClass:[NSDictionary class]]) scheme = srcModel[@"scheme"];
+    }
+
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    [candidates addObject:name];
+    if (name.pathExtension.length == 0) [candidates addObject:[name stringByAppendingString:@".png"]];
+    if ([scheme isKindOfClass:[NSString class]] && scheme.length) {
+        [candidates addObject:[NSString stringWithFormat:@"originals/schemes/%@/feat/%@.png", scheme, name]];
+        [candidates addObject:[NSString stringWithFormat:@"originals/schemes/%@/tex/%@.png", scheme, name]];
+        [candidates addObject:[NSString stringWithFormat:@"originals/schemes/%@/feat/%@", scheme, name]];
+    }
+    [candidates addObject:[NSString stringWithFormat:@"originals/tex/%@.png", name]];
+
     CGImageRef img = NULL;
-    if (fileURL) {
+    for (NSString *rel in candidates) {
+        if (!rel.length) continue;
+        NSURL *fileURL = [_url URLByAppendingPathComponent:rel];
+        if (!fileURL) continue;
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge const void *)fileURL, NULL);
-        if (src) {
-            img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-            CFRelease(src);
-        }
+        if (!src) continue;
+        img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+        CFRelease(src);
+        if (img) break;
     }
     if (img) {
         _images[name] = [NSValue valueWithPointer:img];          // 写回缓存
@@ -325,7 +347,7 @@
     for (NSUInteger i = 0; i < eyeCount; i++) {
         NSDictionary *eye = eyes[i];                             // 0x552e0
         NSString *shape = eye[@"shape"];                         // 0x552f8
-        NSString *side = [NSString stringWithFormat:@"%lu", (unsigned long)i];
+        NSString *side = (i == 0) ? @"eyeL" : @"eyeR";   // build.99：素材是 happy_eyeL / eyeR，不是 happy_0
 
         // 开度：先按 eyeClose 与 blink 折减
         double open = (1.0 - eyeClose) * (1.0 - blink);           // 0x55330
@@ -354,8 +376,8 @@
         dx = fmin(fmax(dx, -0.2), 0.2);
         dy = fmin(fmax(dy, -0.2), 0.2);
 
-        // 基础眼操作
-        [ops addObject:@[@"eye", @(open)]];                      // 0x5550c
+        // 基础眼操作（build.99：带上 eyeL/eyeR，画眼睛时要用它定位精灵）
+        [ops addObject:@[@"eye", @(open), (i == 0 ? @"eyeL" : @"eyeR")]];   // 0x5550c
 
         // 高光
         if ([cfg[@"sparkle"] boolValue]) {                       // 0x554f0
@@ -470,8 +492,14 @@
                             ? [look[0] doubleValue] : 0.0;
                 double iy = [look isKindOfClass:[NSArray class]] && look.count > 1
                             ? [look[1] doubleValue] : 0.0;
+                NSString *eyeSide = @"eyeL";
+                if ([op isKindOfClass:[NSArray class]] && ((NSArray *)op).count > 2) {
+                    id sv = ((NSArray *)op)[2];
+                    if ([sv isKindOfClass:[NSString class]]) eyeSide = sv;
+                }
                 [self paintEye:value
                           open:[value doubleValue]
+                          side:eyeSide
                             ix:ix
                             iy:iy
                           // 0x56518/0x56530：d32/d40 取自 look[4]/look[5]（x20 即 model[@"look"]）
