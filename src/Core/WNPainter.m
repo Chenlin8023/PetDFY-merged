@@ -56,6 +56,22 @@
 //
 
 #import "WNPainter.h"
+
+// build.99：带 side 的眼睛绘制（实现在 WNPainter+Eye.m）。
+// 头里保留的是原二进制签名，这里是内部扩展签名。
+@interface WNPainter (PDEyeSide)
+- (void)paintEye:(id)eye
+            open:(double)open
+            side:(NSString *)side
+              ix:(double)ix
+              iy:(double)iy
+            tilt:(double)tilt
+           glint:(double)glint
+       highlight:(id)highlight
+            time:(double)time
+         context:(CGContextRef)context;
+@end
+
 #import "WNLiveRig.h"
 #import <UIKit/UIKit.h>
 #import <math.h>
