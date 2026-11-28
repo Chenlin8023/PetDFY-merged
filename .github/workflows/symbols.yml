@@ -1,0 +1,36 @@
+name: symbols
+on:
+  push:
+    branches: [ diag/symbolmap ]
+jobs:
+  map:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+      - name: Setup Theos
+        run: |
+          set -euo pipefail
+          export THEOS="$HOME/theos"
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+      - name: Install ldid
+        run: brew install ldid 2>/dev/null || true
+      - name: Build with link map
+        run: |
+          set -o pipefail
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          mkdir -p build
+          make clean 2>&1 | tail -3 || true
+          make FINALPACKAGE=1 DEBUG=0 PetDFY_LDFLAGS="-Wl,-undefined,dynamic_lookup -lz -Wl,-map,$PWD/build/PetDFY.map" > /tmp/build.log 2>&1 || true
+          tail -5 /tmp/build.log
+          ls -l build/PetDFY.map
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linkmap
+          path: build/PetDFY.map
+          if-no-files-found: error
