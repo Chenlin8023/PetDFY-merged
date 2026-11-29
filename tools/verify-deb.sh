@@ -5,8 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DEB=$(ls -1 packages/*.deb 2>/dev/null | head -1 || true)
+DEB=$(ls -1 packages/com.ojbkclub.petdfy_*.deb 2>/dev/null | head -1 || true)
 [ -n "$DEB" ] || { echo "没有产出 deb" >&2; exit 1; }
+# [Chenlin8023] full 包（com.chenlin8023.petdfy.full，原版基座）不在本校验范围：
+#   它没有 PDFYEnhance/PDFYSecurity 与 15 套服装（按设计），自检在 tools/build-full.sh 内完成。
 echo "DEB: $DEB"
 ls -la "$DEB"
 
