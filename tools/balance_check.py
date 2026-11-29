@@ -3,7 +3,9 @@
 """精确括号检查：真实词法扫描（注释 / 字符串 / 字符 / 续行），定位第一个不匹配位置。"""
 import os, sys
 
-ROOT = r"C:\Users\Administrator\.dsh\profiles\desktop\pet_audit\merged\PetDFY\src"
+# [Chenlin8023] 根路径可覆盖：PETDFY_SRC_ROOT 环境变量，缺省回退到仓库 src/。
+ROOT = os.environ.get("PETDFY_SRC_ROOT") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 TARGETS = [
     "Sources/PDAIMissingSymbols.m",
     "Sources/PDChatService.m",
