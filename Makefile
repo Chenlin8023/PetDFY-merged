@@ -71,16 +71,6 @@ PDFYSecurity_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-# ---------------------------------------------------------------- 权限加固
-TWEAK_NAME = PDFYSecurity
-PDFYSecurity_FILES = src/Auxiliary/PDFYSecurity.m
-PDFYSecurity_CFLAGS = -fno-objc-arc -Isrc -Isrc/Core -Ishim -Wno-error
-PDFYSecurity_FRAMEWORKS = Foundation
-PDFYSecurity_LDFLAGS = $(PD_LINKER)
-PDFYSecurity_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
-
-include $(THEOS_MAKE_PATH)/tweak.mk
-
 # ---------------------------------------------------------------- 相册选图 hook
 # [Chenlin8023] 面向 1.2.1-3 原版二进制的附加 hook（full 包专用）：
 #   hook 原版 PDChatController layoutBubbles，注入 📷 相册按钮；
