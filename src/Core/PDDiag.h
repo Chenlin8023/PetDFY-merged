@@ -22,14 +22,19 @@ static inline NSString *PDDiagLogPath(void) {
     static NSString *path;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *dir = PDDataDirectory();
+        /* 与 PDOverlayController 的 PDDiag 共用同一个文件。
+         * 之前两个出口（overlay 写 petdfy-diag.txt，聊天侧写 petdfy-diag.log），
+         * 排障时必须同时拿两个文件才能拼出完整链路，经常缺一半。 */
+        path = @"/var/mobile/Media/petdfy-diag.txt";
         NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-        path = [dir stringByAppendingPathComponent:@"petdfy-diag.log"];
-        // 简单截断：超过 256KB 就清空，避免无限增长
+        if (![fm fileExistsAtPath:path]) {
+            [fm createFileAtPath:path contents:nil attributes:nil];
+        }
+        // 简单截断：超过 512KB 就清空，避免无限增长
         NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
-        if ([attrs[NSFileSize] unsignedLongLongValue] > 256 * 1024) {
+        if ([attrs[NSFileSize] unsignedLongLongValue] > 512 * 1024) {
             [fm removeItemAtPath:path error:NULL];
+            [fm createFileAtPath:path contents:nil attributes:nil];
         }
     });
     return path;
@@ -42,10 +47,19 @@ static inline void PDDiagLog(NSString *fmt, ...) {
     va_end(ap);
     if (!msg) return;
 
-    NSLog(@"[PetDFY] %@", msg);
+    /* 同前缀限流：`show step1..13` 这类每秒循环的刷屏会把有用行挤掉。
+     * 同一前缀（前 14 字符）2 秒内只写一条。 */
+    static NSMutableDictionary<NSString *, NSNumber *> *sPrefixAt;
+    static dispatch_once_t onceTok;
+    dispatch_once(&onceTok, ^{ sPrefixAt = [NSMutableDictionary dictionary]; });
+    NSString *prefix = msg.length > 14 ? [msg substringToIndex:14] : msg;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSNumber *last = sPrefixAt[prefix];
+    if (last && now - last.doubleValue < 2.0) return;
+    sPrefixAt[prefix] = @(now);
 
     NSString *line = [NSString stringWithFormat:@"%.0f pid=%d %@\n",
-                      [[NSDate date] timeIntervalSince1970], (int)getpid(), msg];
+                      now, (int)getpid(), msg];
     FILE *f = fopen([PDDiagLogPath() fileSystemRepresentation], "a");
     if (!f) return;
     fputs(line.UTF8String, f);

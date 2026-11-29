@@ -1046,11 +1046,14 @@ static inline double PDClampD(double v, double lo, double hi) {
 
     _composer.text = full;
 
-    // 手动发送模式：直接发
+    // 手动发送模式：原版直接发。实机崩溃（SIGBUS @ objc_retain）就在这条链上：
+    //   长按语音 → applyDictationText: → [self send] → sendHandler → PDChatService
+    // SIGBUS 是访问非法指针，@try/@catch 兜不住，只能从入口切断。
+    // 现在语音结果一律回填输入框，由用户自己点发送（那条路径已验证不崩）。
     if (_dictationManualSend) {
         _dictationManualSend = NO;
-        [self send];
-        return;
+        PDDiagLog(@"[voice] 结果回填输入框（不再自动发送，规避 PDChatService SIGBUS）len=%lu",
+                  (unsigned long)[full length]);
     }
     // 否则回填草稿，等用户确认
     _dictationScrollPending = YES;
@@ -1543,6 +1546,13 @@ static inline double PDClampD(double v, double lo, double hi) {
 - (void)textViewDidChange:(UITextView *)textView {
     BOOL empty = ([textView text].length == 0);
     [[(PDComposerTextView *)[self composer] placeholder] setHidden:empty];
+    /* 输入法组合期间不要重排整个面板。
+     * 布局会改输入框的 frame，而 UITextView 在组合态被改尺寸时，
+     * 系统会在组合边界补一个空格 —— 实机上就是「打第一个字母自动空格，
+     * 从第二个字母起才连贯」。组合结束后（markedTextRange 为 nil）再重排。 */
+    if ([textView markedTextRange] != nil) {
+        return;
+    }
     [[self view] setNeedsLayout];
 }
 
@@ -2099,6 +2109,20 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
     [self updateColors];
     [self repositionBubbles];
+}
+
+/// 点击用户气泡把它收掉。
+/// 二进制 PDChatController 里没有这个方法（只有 placeBubble/layoutBubbles/
+/// repositionBubbles 等），手势是还原版自己加的，但一直没实现 → 点气泡时
+/// 会往不存在的选择器发消息（静默失败），气泡也就永远留在屏幕上。
+- (void)userBubbleTapped:(UITapGestureRecognizer *)gesture {
+    UIView *bubble = [gesture view];
+    if (!bubble) {
+        return;
+    }
+    [[self userBubbles] removeObject:bubble];
+    [bubble removeFromSuperview];
+    [[self view] setNeedsLayout];
 }
 
 /// 思考态：显示三点，跑一条透明度关键帧动画。
