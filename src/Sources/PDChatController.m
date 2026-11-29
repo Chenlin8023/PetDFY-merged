@@ -1360,6 +1360,14 @@ static inline double PDClampD(double v, double lo, double hi) {
     [self setThinking:NO];
     [[self view] setNeedsLayout];
     typeof(self) weakSelf = self;
+    /* 先把窗口切成 key，再 defer 聚焦。
+     * 顺序反过来（先成为第一响应者、随后 textViewDidBeginEditing 里再切窗口）
+     * 会让输入法把「窗口切换」当成组合结束并补一个空格 ——
+     * 实机就是「第一个字母自动空格」。setChatKeyboardFocus: 已改为幂等。 */
+    void (^focusFirst)(BOOL) = [self keyboardFocusHandler];
+    if (focusFirst) {
+        focusFirst(YES);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         [weakSelf.composer becomeFirstResponder];
     });

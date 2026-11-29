@@ -846,6 +846,15 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
             }
             err = [self error:msg code:status];
         }
+        /* 认证类错误：置位后不再自动重发。
+         * 实机日志（build-54）：[net] status=401 每 2 秒一条，
+         * 来源是事件泵 enqueueEvent → startTurn → requestRound 的循环。 */
+        if (status == 401 || status == 403) {
+            if (!_pdAuthBlocked) {
+                _pdAuthBlocked = YES;
+                PDDiagLog(@"[net] 认证失败(%ld)：已停止自动重试，请检查 API Key / 接口地址 / 模型名", (long)status);
+            }
+        }
         PDDiagLog(@"[net] status=%ld bytes=%lu err=%@", (long)status,
                   (unsigned long)data.length, err ? [err localizedDescription] : @"none");
 
@@ -871,6 +880,12 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
 
 - (void)startTurn {
     if (self.maintainingData) {
+        return;
+    }
+    /* 认证已被拒（401/403）时不再自动发起新一轮：
+     * 事件泵会周期性 enqueueEvent → startTurn，不拦住会每 2 秒打一次必然失败的请求，
+     * 实机表现为底部气泡无限伸缩。用户改好配置后重启桌面即可恢复。 */
+    if (_pdAuthBlocked) {
         return;
     }
     if (!self.isConfigured) {

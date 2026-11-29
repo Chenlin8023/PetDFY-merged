@@ -1313,6 +1313,13 @@ static BOOL PDIsDeviceLocked(void) {
 }
 
 - (void)setChatKeyboardFocus:(BOOL)focus {
+    /* 幂等：状态没变就什么都不做。
+     * 原来 textViewDidBeginEditing 里会再调一次，等于在「刚成为第一响应者」时
+     * 切一次 key window —— 输入法会把这次切换当成组合结束，补一个空格，
+     * 实机表现就是「打第一个字母自动出空格，从第二个字母才连贯」。 */
+    if (focus == (BOOL)[self.window isKeyWindow] && focus == self.window.pdAllowsKey) {
+        return;
+    }
     if (focus) {
         if (![self.window isKeyWindow]) {
             for (UIWindow *candidate in ((UIWindowScene *)self.window.windowScene).windows) {

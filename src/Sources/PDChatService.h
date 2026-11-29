@@ -11,6 +11,9 @@
     BOOL _busy;
     BOOL _wakePending;
     BOOL _maintainingData;
+    /* 认证失败（HTTP 401/403）后置位：事件泵会周期性地 enqueueEvent → startTurn，
+     * 不拦住就会每 2 秒发一次必然失败的请求（实机表现为思考气泡无限伸缩）。 */
+    BOOL _pdAuthBlocked;
     NSURL * _historyURL;
     id (^_stateProvider)(void);
     void (^_toolHandler)(NSString *, NSDictionary *, void (^)(id, NSError *));
