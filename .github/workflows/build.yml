@@ -89,7 +89,7 @@ jobs:
       - name: Verify deb (arch must be arm64e)
         run: |
           set -euo pipefail
-          DEB=$(ls -1 packages/*.deb | head -1)
+          DEB=$(ls -1 packages/com.ojbkclub.petdfy_*.deb | head -1)   # 源码版包；full 包由 build-full.sh 自检
           echo "DEB: $DEB"
           TMP=$(mktemp -d)
           dpkg-deb -x "$DEB" "$TMP" 2>/dev/null || (cd "$TMP" && ar x "$OLDPWD/$DEB" && tar -xf data.tar.*)
