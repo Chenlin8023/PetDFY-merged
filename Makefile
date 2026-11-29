@@ -84,17 +84,6 @@ PDFYPhoto_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-# ---------------------------------------------------------------- 相册选图 hook（fullmod 变体）
-# [Chenlin8023] 同源不同编译门控：-DPDFY_MOD=1 启用 say 拍合并（配合提示词补丁）
-TWEAK_NAME = PDFYPhotoMod
-PDFYPhotoMod_FILES = photo-hook/PDFYPhoto.m
-PDFYPhotoMod_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-variable -Wno-error -DPDFY_MOD=1
-PDFYPhotoMod_FRAMEWORKS = Foundation UIKit PhotosUI
-PDFYPhotoMod_LDFLAGS = $(PD_LINKER)
-PDFYPhotoMod_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
-
-include $(THEOS_MAKE_PATH)/tweak.mk
-
 # ---------------------------------------------------------------- layout / 素材
 .PHONY: assets
 assets:

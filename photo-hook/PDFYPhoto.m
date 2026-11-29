@@ -1,15 +1,15 @@
 //
 //  PDFYPhoto.m — 基于 1.2.1-3 原版二进制的相册选图扩展（hook dylib）
 //
-//  设计原则：原版 PetDFY.dylib 一字节不动；本 dylib 只做三件事
-//    1. 在聊天输入气泡顶部左侧加一个 📷 按钮（closeButton 顶右的镜像位）
-//    2. 点按钮弹 PHPickerViewController（进程外选择器，不申请相册权限）
-//    3. 选完的图交给原版自己的图片链路（setImages: + pasteImages:，
-//       均为原版 PDChatController 已有方法，运行时防御式检查后才调用）
+//  [2026-11-29 精简] 仅保留图片导入链路；对话记录面板与文件导入已移除
+//  （面板透明/触摸穿透问题与 DocumentPicker 禁区见 HANDOFF.md §4，待后续方案重构）。
 //
-//  注入过滤：仅 com.apple.springboard（见 photo-hook/PDFYPhoto.plist）。
-//  不写死 /var/mobile、/var/jb 等路径字面量（RootHide 转换器会改写二进制路径）。
-//  目标类/方法全部存在性检查：原版升级导致选择器缺失时优雅降级。
+//  链路：📷 按钮（输入框与气泡之间的空隙带）→ PHPicker（免相册权限）
+//        → 归一化（最长边 2048 / JPEG 0.85）→ 原版 setImages:+pasteImages:
+//        → 原版 service 校验（data ≤6MB + mime）→ base64 随消息发出
+//
+//  注入过滤：仅 com.apple.springboard。不写死 /var/mobile、/var/jb 路径字面量。
+//  目标类/方法运行时存在性检查：原版升级缺失时优雅降级。
 //
 
 #import <Foundation/Foundation.h>
@@ -22,10 +22,7 @@
 
 @interface PDChatController : UIViewController
 @property (nonatomic, strong) UIView *inputFrame;
-@property (nonatomic, strong) UIButton *closeButton;
-@property (nonatomic, strong) UIView *imageTray;
 @property (nonatomic, strong) NSMutableArray *images;
-@property (nonatomic) double unit;
 - (void)layoutBubbles;
 - (void)pasteImages:(id)images;
 @end
@@ -34,13 +31,8 @@
 
 static IMP orig_layoutBubbles = NULL;
 static Class kChatClass = nil;
-static NSString * const kPDPhotoButtonTagKey = @"PDFYPhotoButton";
-
 static const NSInteger kPDPhotoTag = 9527;
 
-/// 日志：syslog（NSLog，前缀 [PDFYPhoto]）+ 落盘 Media/PDFYPhoto.log。
-/// 路径经 NSHomeDirectory() 运行时拼接（SpringBoard home=/var/mobile），
-/// 不写硬编码路径字面量。超过 256KB 自动清空（与还原线 PDDiagLog 同策略）。
 static void PDPhotoLog(NSString *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -77,69 +69,21 @@ static void PDPhotoLog(NSString *fmt, ...) {
     }
 }
 
-#pragma mark - 选择器回调
+#pragma mark - 提示
+
+static PDFYPickerDelegate *kPickerDelegate = nil;
 
 @interface PDFYPickerDelegate : NSObject <PHPickerViewControllerDelegate>
 @property (nonatomic, weak) PDChatController *chat;
+- (void)alertOnChat:(PDChatController *)chat title:(NSString *)title message:(NSString *)message;
+- (void)alertAcceptImagesRequired:(PDChatController *)chat;
 @end
 
-/* [Chenlin8023] 记忆工作区根：运行时沿 sharedController→ai→service→memory→root 取，
-   任一环节缺失返回 nil（原版类元数据与还原头一致，选择器全部存在）。 */
-static NSString *PDFYPhotoWorkspaceRoot(void) {
-    @try {
-        Class overlayCls = NSClassFromString(@"PDOverlayController");
-        SEL shared = NSSelectorFromString(@"sharedController");
-        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return nil;
-        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
-        if (!overlay) return nil;
-        id ai = [overlay valueForKey:@"ai"];
-        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
-                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
-        if (!svc) return nil;
-        id memory = [svc respondsToSelector:NSSelectorFromString(@"memory")]
-                    ? ((id (*)(id, SEL))objc_msgSend)(svc, NSSelectorFromString(@"memory")) : nil;
-        if (!memory) return nil;
-        id root = [memory respondsToSelector:NSSelectorFromString(@"root")]
-                  ? ((id (*)(id, SEL))objc_msgSend)(memory, NSSelectorFromString(@"root")) : nil;
-        if ([root isKindOfClass:[NSString class]] && [(NSString *)root length] > 0) return root;
-    } @catch (NSException *e) {
-        PDPhotoLog(@"workspace root exception: %@", e.reason);
-    }
-    return nil;
-}
+#pragma mark - 归一化
 
-@implementation PDFYPickerDelegate
-
-- (void)picker:(PHPickerViewController *)picker
-didFinishPicking:(NSArray<PHPickerResult *> *)results {
-    PDChatController *chat = self.chat;
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    if (!chat || results.count == 0) return;
-
-    dispatch_group_t group = dispatch_group_create();
-    NSMutableArray<UIImage *> *loaded = [NSMutableArray array];
-    for (PHPickerResult *result in results) {
-        NSItemProvider *provider = [result itemProvider];
-        if (![provider canLoadObjectOfClass:[UIImage class]]) continue;
-        dispatch_group_enter(group);
-        [provider loadObjectOfClass:[UIImage class]
-                  completionHandler:^(__kindof id<NSItemProviderReading> object, NSError *error) {
-            (void)error;
-            if ([object isKindOfClass:[UIImage class]]) {
-                [loaded addObject:object];
-            }
-            dispatch_group_leave(group);
-        }];
-    }
-    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-        [self deliverImages:loaded toChat:chat];
-    });
-}
-
-/// 归一化为原版 service 期望的条目结构：
-///   {"data": JPEG NSData, "mime": @"image/jpeg", "width": px, "height": px}
-/// 原版校验（PDChatService）：data ≤ 6 MB 且 mime ∈ {png,jpeg,gif,webp}，≤4 张/条。
-/// 相册图多为 12MP 级：先按最长边 2048 重绘（顺带 EXIF 方向正立化），JPEG 0.85。
+/// 发送前图片归一化：最长边 2048 上限、JPEG 0.85（原版常量）。
+/// 原版 service 校验条目结构 {"data": NSData ≤6MB, "mime": @"image/jpeg", width, height}，
+/// 相册图（12MP/HEIC）在此统一转为合规 JPEG。
 static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
     if (!image) return nil;
     CGSize size = image.size;
@@ -169,7 +113,37 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
              @"height": @(pixelHeight)};
 }
 
-/// 交给原版链路：条目按原版结构归一化后 setImages: + pasteImages:。
+#pragma mark - 选择器委托
+
+@implementation PDFYPickerDelegate
+
+- (void)picker:(PHPickerViewController *)picker
+didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    PDChatController *chat = self.chat;
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (!chat || results.count == 0) return;
+
+    dispatch_group_t group = dispatch_group_create();
+    NSMutableArray<UIImage *> *loaded = [NSMutableArray array];
+    for (PHPickerResult *result in results) {
+        NSItemProvider *provider = [result itemProvider];
+        if (![provider canLoadObjectOfClass:[UIImage class]]) continue;
+        dispatch_group_enter(group);
+        [provider loadObjectOfClass:[UIImage class]
+                  completionHandler:^(__kindof id<NSItemProviderReading> object, NSError *error) {
+            (void)error;
+            if ([object isKindOfClass:[UIImage class]]) {
+                [loaded addObject:object];
+            }
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        [self deliverImages:loaded toChat:chat];
+    });
+}
+
+/// 交给原版链路：条目归一化后 setImages: + pasteImages:（原版自有容器与校验）。
 - (void)deliverImages:(NSArray<UIImage *> *)images toChat:(PDChatController *)chat {
     if (images.count == 0) return;
     PDPhotoLog(@"deliver %lu images", (unsigned long)images.count);
@@ -180,7 +154,6 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
 
     if ([chat respondsToSelector:setImages] && [chat respondsToSelector:pasteImages]) {
         NSMutableArray *entries = [NSMutableArray array];
-        // 已有待发图片则累加（原版行为），上限 4 张
         id existing = nil;
         SEL getImages = NSSelectorFromString(@"images");
         if ([chat respondsToSelector:getImages]) {
@@ -204,7 +177,8 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
             return;
         }
         if (entries.count >= 4) {
-            [self alertOnChat:chat title:@"已达上限" message:@"每条消息最多 4 张图片，先发送已选的图片再继续添加。"];
+            [self alertOnChat:chat title:@"已达上限"
+                     message:@"每条消息最多 4 张图片，先发送已选的图片再继续添加。"];
         }
         ((void (*)(id, SEL, id))objc_msgSend)(chat, setImages, entries);
         ((void (*)(id, SEL, id))objc_msgSend)(chat, pasteImages, nil);
@@ -215,7 +189,7 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
         return;
     }
 
-    // 回退：剪贴板 + 原版 composer paste:
+    // 回退：剪贴板图片 + 原版 composer paste:（原版 paste: 走 imagePasteHandler）
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
     [pb setImages:images];
     PDPhotoLog(@"delivered via pasteboard fallback");
@@ -229,72 +203,7 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
     }
 }
 
-- (void)PDFYHistoryClose {
-    PDChatController *chat = self.chat;
-    UIView *panel = [[chat view] viewWithTag:9529];
-    [panel removeFromSuperview];
-    PDPhotoLog(@"history panel closed (bar)");
-}
-
-#pragma mark 文件导入（对齐 dsh-go：同名自动改名，落工作区 imports/）
-
-- (void)deliverFileURLs:(NSArray<NSURL *> *)urls toChat:(PDChatController *)chat {
-    if (!chat || urls.count == 0) {
-        if (chat) {
-            [self alertOnChat:chat title:@"剪贴板里没有文件"
-                     message:@"先在「文件」App 长按文件点「拷贝」，再回到这里选导入。"];
-        }
-        return;
-    }
-    NSString *root = PDFYPhotoWorkspaceRoot();
-    if (!root) {
-        [self alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
-        return;
-    }
-    NSString *dir = [root stringByAppendingPathComponent:@"imports"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableString *note = [NSMutableString string];
-    NSUInteger copied = 0;
-    for (NSURL *url in urls) {
-        NSString *base = [url lastPathComponent];
-        NSString *target = [dir stringByAppendingPathComponent:base];
-        NSString *stem = [base stringByDeletingPathExtension];
-        NSString *ext = [base pathExtension];
-        int n = 1;
-        while ([fm fileExistsAtPath:target]) {   // 同名自动改名（不覆盖）
-            target = [dir stringByAppendingPathComponent:
-                      [NSString stringWithFormat:@"%@-%d.%@", stem, n++, ext]];
-        }
-        NSError *e = nil;
-        if ([fm copyItemAtPath:[url path] toPath:target error:&e]) {
-            NSString *sep = [NSString stringWithFormat:@"%c", 10];   /* LF，避免转义层问题 */
-            [note appendFormat:@"%@[已导入文件到工作区: imports/%@，可用 read_file 读取]",
-             note.length ? sep : @"", [target lastPathComponent]];
-            copied++;
-            PDPhotoLog(@"imported: %@", [target lastPathComponent]);
-        } else {
-            PDPhotoLog(@"copy failed %@: %@", base, e);
-        }
-    }
-    PDPhotoLog(@"imported %lu files into imports/", (unsigned long)copied);
-    if (!copied) return;
-    // 说明追加进输入框（用户可编辑/删除后发送，AI 用 read_file 读取）
-    SEL composerSel = NSSelectorFromString(@"composer");
-    if ([chat respondsToSelector:composerSel]) {
-        id composer = ((id (*)(id, SEL))objc_msgSend)(chat, composerSel);
-        SEL textSel = NSSelectorFromString(@"text");
-        SEL setTextSel = NSSelectorFromString(@"setText:");
-        if ([composer respondsToSelector:textSel] && [composer respondsToSelector:setTextSel]) {
-            NSString *cur = ((NSString *(*)(id, SEL))objc_msgSend)(composer, textSel) ?: @"";
-            NSString *joined = cur.length ? [cur stringByAppendingString:note] : [note copy];
-            ((void (*)(id, SEL, id))objc_msgSend)(composer, setTextSel, joined);
-        }
-    }
-}
-
-#pragma mark - 提示
+#pragma mark 提示
 
 - (void)alertOnChat:(PDChatController *)chat title:(NSString *)title message:(NSString *)message {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
@@ -304,7 +213,6 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
     [chat presentViewController:alert animated:YES completion:nil];
 }
 
-/// 图片开关关闭时的说明（相册功能需在「接受图片」开启下可用）。
 - (void)alertAcceptImagesRequired:(PDChatController *)chat {
     [self alertOnChat:chat
                 title:@"需要开启「接受图片」"
@@ -313,27 +221,30 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
 
 @end
 
-static PDFYPickerDelegate *kPickerDelegate = nil;
-
-#pragma mark - 按钮动作
+#pragma mark - 选图
 
 static void PDFYPhotoOpenPicker(PDChatController *chat) {
-    // [Chenlin8023] 图片开关前置检查：AIAcceptImages 关闭时给说明，不静默
-    CFStringRef domain = CFSTR("com.susudear.petdfyprefs");
+    // 图片开关前置检查：AIAcceptImages 关闭时给说明，不静默
     Boolean ok = false;
-    Boolean v = CFPreferencesGetAppBooleanValue(CFSTR("AIAcceptImages"), domain, &ok);
-    BOOL accept = ok ? (v ? YES : NO) : NO;
-    if (!accept) {
-        if (kPickerDelegate) {
-            [kPickerDelegate alertAcceptImagesRequired:chat];
-        }
+    Boolean v = CFPreferencesGetAppBooleanValue(CFSTR("AIAcceptImages"),
+                                                CFSTR("com.susudear.petdfyprefs"), &ok);
+    if (ok && !v) {
+        if (kPickerDelegate) [kPickerDelegate alertAcceptImagesRequired:chat];
         PDPhotoLog(@"picker blocked: AIAcceptImages off");
         return;
     }
     if (@available(iOS 14.0, *)) {
+        NSUInteger remaining = 4 - [[[chat images] copy] count];
+        if (remaining == 0) {
+            if (kPickerDelegate) {
+                [kPickerDelegate alertOnChat:chat title:@"已达上限"
+                                     message:@"每条消息最多 4 张图片，先发送已选的图片再继续添加。"];
+            }
+            return;
+        }
         PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
         [config setFilter:[PHPickerFilter imagesFilter]];
-        [config setSelectionLimit:4];
+        [config setSelectionLimit:(NSInteger)remaining];
         PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
         if (!kPickerDelegate) kPickerDelegate = [[PDFYPickerDelegate alloc] init];
         kPickerDelegate.chat = chat;
@@ -343,342 +254,30 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
     }
 }
 
-
-/* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
-static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat);
-static void PDFYPhotoCopyImportsPath(PDChatController *chat, NSString *root);
+#pragma mark - 按钮动作
 
 static void PDFYPhotoButtonTapped(UIButton *button) {
     @try {
-    id responder = [button nextResponder];
-    while (responder && ![responder isKindOfClass:kChatClass]) {
-        responder = [responder nextResponder];
-    }
-    if (!responder) {
-        PDPhotoLog(@"tap: chat controller not found");
-        return;
-    }
-    PDChatController *chat = (PDChatController *)responder;
-    PDPhotoLog(@"tap: menu");
-
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"添加内容"
-                                                                   message:nil
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"相册选图" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        PDFYPhotoOpenPicker(chat);
-    }]];
-    /* 文件导入暂缓（剪贴板/DocumentPicker 在 SpringBoard 内均不可用），
-       相关函数留存待后续以工作区目录轮询方案重构 */
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [chat presentViewController:sheet animated:YES completion:nil];
-    } @catch (NSException *e) {
-        PDPhotoLog(@"menu exception: %@", e.reason);
-    }
-}
-
-/* [Chenlin8023] 文件导入：从剪贴板取 public.file-url（「文件」App 里对文件点「拷贝」）。
-   不用 UIDocumentPickerViewController —— 它是远程视图控制器，SpringBoard 进程内
-   initForOpeningContentTypes 会 forwarding 进不可用方法直接 safe mode（实测 .ips 确证）。 */
-static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat) {
-    NSString *root = PDFYPhotoWorkspaceRoot();
-    if (!root) {
-        if (kPickerDelegate) {
-            [kPickerDelegate alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
+        id responder = [button nextResponder];
+        while (responder && ![responder isKindOfClass:kChatClass]) {
+            responder = [responder nextResponder];
         }
-        return;
-    }
-    UIPasteboard *pb = [UIPasteboard generalPasteboard];
-    NSMutableArray<NSItemProvider *> *providers = [NSMutableArray array];
-    for (NSItemProvider *provider in pb.itemProviders) {
-        if ([provider hasItemConformingToTypeIdentifier:@"public.file-url"]) {
-            [providers addObject:provider];
-        }
-    }
-    if (providers.count == 0) {
-        [kPickerDelegate alertOnChat:chat title:@"剪贴板里没有文件"
-                             message:@"先在「文件」App 长按文件点「拷贝」，再回到这里选导入。"];
-        PDPhotoLog(@"pasteboard import: no file-url items");
-        return;
-    }
-    dispatch_group_t group = dispatch_group_create();
-    NSMutableArray<NSURL *> *fileURLs = [NSMutableArray array];
-    for (NSItemProvider *provider in providers) {
-        dispatch_group_enter(group);
-        [provider loadItemForTypeIdentifier:@"public.file-url" options:nil
-                          completionHandler:^(id item, NSError *error) {
-            (void)error;
-            NSURL *url = nil;
-            if ([item isKindOfClass:[NSURL class]]) {
-                url = item;
-            } else if ([item isKindOfClass:[NSData class]]) {
-                url = [NSURL URLWithDataRepresentation:item relativeToURL:nil];
-            }
-            if (url.isFileURL
-                && [[NSFileManager defaultManager] fileExistsAtPath:[url path]]) {
-                [fileURLs addObject:url];
-            }
-            dispatch_group_leave(group);
-        }];
-    }
-    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-        [kPickerDelegate deliverFileURLs:fileURLs toChat:chat];
-    });
-}
-
-
-#pragma mark - [Chenlin8023] 对话记录面板（内建，解决"翻记录不方便/看不出思考中"）
-
-static NSString *PDFYPhotoServiceBusy(void) {
-    @try {
-        Class overlayCls = NSClassFromString(@"PDOverlayController");
-        SEL shared = NSSelectorFromString(@"sharedController");
-        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return @"?";
-        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
-        id ai = [overlay valueForKey:@"ai"];
-        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
-                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
-        if (!svc) return @"?";
-        id busy = [svc valueForKey:@"busy"];
-        if ([busy isKindOfClass:[NSNumber class]] && [busy boolValue]) return @"思考中…";
-        return @"空闲";
-    } @catch (NSException *e) {
-        return @"?";
-    }
-}
-
-static NSArray *PDFYPhotoServiceHistory(void) {
-    @try {
-        Class overlayCls = NSClassFromString(@"PDOverlayController");
-        SEL shared = NSSelectorFromString(@"sharedController");
-        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return nil;
-        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
-        id ai = [overlay valueForKey:@"ai"];
-        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
-                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
-        if (!svc) return nil;
-        id history = [svc respondsToSelector:NSSelectorFromString(@"mutableHistory")]
-                     ? ((id (*)(id, SEL))objc_msgSend)(svc, NSSelectorFromString(@"mutableHistory")) : nil;
-        if ([history isKindOfClass:[NSArray class]]) return history;
-    } @catch (NSException *e) {
-        PDPhotoLog(@"history fetch exception: %@", e.reason);
-    }
-    return nil;
-}
-
-@interface PDFYHistoryViewController : UITableViewController
-@property (nonatomic, strong) NSMutableArray<NSString *> *rowTexts;
-@property (nonatomic, strong) NSTimer *refreshTimer;
-@end
-
-@implementation PDFYHistoryViewController
-- (instancetype)initWithStyle:(UITableViewStyle)style {
-    self = [super initWithStyle:style];
-    if (self) _rowTexts = [NSMutableArray array];
-    return self;
-}
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    // 状态行 2 秒自刷（busy 可见）
-    __weak typeof(self) w = self;
-    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(__unused NSTimer *t) {
-        [w reloadData];
-    }];
-}
-- (void)viewDidDisappear:(BOOL)animated {
-    [self.refreshTimer invalidate];
-    self.refreshTimer = nil;
-    [super viewDidDisappear:animated];
-}
-
-- (void)reloadData {
-    NSMutableArray *rows = [NSMutableArray array];
-    NSArray *history = PDFYPhotoServiceHistory();
-    for (id item in history) {
-        if (![item isKindOfClass:[NSDictionary class]]) continue;
-        NSString *role = [item objectForKeyedSubscript:@"role"] ?: @"?";
-        id content = [item objectForKeyedSubscript:@"text"]
-                     ?: [item objectForKeyedSubscript:@"content"];
-        if (![content isKindOfClass:[NSString class]]) content = [content description] ?: @"";
-        NSString *text = content;
-        if ([text length] > 400) text = [[text substringToIndex:400] stringByAppendingString:@"…"];
-        NSString *tag = [role isEqualToString:@"user"] ? @"我：" : @"鱼：";
-        [rows addObject:[NSString stringWithFormat:@"%@ %@", tag, text]];
-    }
-    self.rowTexts = rows;
-
-    /* 只在用户位于底部附近时才自动滚底（翻历史时不被打断） */
-    UITableView *tv = self.tableView;
-    CGFloat bottomDist = [tv contentSize].height - [tv contentOffset].y - [tv bounds].size.height;
-    BOOL nearBottom = bottomDist < 80.0;
-    [tv reloadData];
-    self.title = [NSString stringWithFormat:@"对话记录 · %@", PDFYPhotoServiceBusy()];
-    if (nearBottom && [rows count]) {
-        NSIndexPath *last = [NSIndexPath indexPathForRow:([rows count] - 1) inSection:0];
-        [tv scrollToRowAtIndexPath:last
-                  atScrollPosition:UITableViewScrollPositionBottom animated:NO];
-    }
-}
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)[self.rowTexts count];
-}
-- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
-    static NSString *ident = @"PDFYHistCell";
-    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:ident];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
-                                             reuseIdentifier:ident];
-    NSString *text = [self.rowTexts objectAtIndexedSubscript:(NSUInteger)ip.row];
-    BOOL isUser = [text hasPrefix:@"我："];
-    cell.textLabel.numberOfLines = 0;
-    cell.textLabel.font = [UIFont systemFontOfSize:13];
-    cell.textLabel.text = text;
-    cell.backgroundColor = isUser
-        ? [UIColor colorWithWhite:0.92 alpha:1.0]
-        : [UIColor colorWithRed:0.87 green:0.93 blue:1.0 alpha:1.0];
-    return cell;
-}
-@end
-
-/* 记录面板：内嵌到聊天视图顶层（无模态蒙版），≡ 切换显隐；标题实时承载思考状态 */
-static void PDFYPhotoToggleHistory(PDChatController *chat) {
-    @try {
-        UIView *existing = [[chat view] viewWithTag:9529];
-        if (existing) {
-            [existing removeFromSuperview];
-            PDPhotoLog(@"history panel closed");
+        if (!responder) {
+            PDPhotoLog(@"tap: chat controller not found");
             return;
         }
-        PDFYHistoryViewController *vc = [[PDFYHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
-        [vc setTitle:@"对话记录"];
-        [vc navigationItem].rightBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"刷新"
-            style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"reloadData")];
-        [vc navigationItem].leftBarButtonItem =
-            [[UIBarButtonItem alloc] initWithTitle:@"关闭"
-            style:UIBarButtonItemStylePlain target:kPickerDelegate
-            action:NSSelectorFromString(@"PDFYHistoryClose")];
-        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-        [nav.navigationBar setTranslucent:NO];
-        [vc.view setBackgroundColor:[UIColor systemBackgroundColor]];
-        [nav.view setTag:9529];
-        nav.view.frame = [[chat view] bounds];
-        nav.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [[chat view] addSubview:nav.view];
-        [chat addChildViewController:vc];
-        [vc didMoveToParentViewController:chat];
-        /* 2s 自刷：思考状态与新增消息实时可见 */
-        __weak typeof(vc) w = vc;
-        vc.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(__unused NSTimer *t) {
-            [w reloadData];
-        }];
-        PDPhotoLog(@"history panel opened (inline)");
+        PDPhotoLog(@"tap: opening picker");
+        PDFYPhotoOpenPicker((PDChatController *)responder);
     } @catch (NSException *e) {
-        PDPhotoLog(@"history toggle exception: %@", e.reason);
+        PDPhotoLog(@"tap exception: %@", e.reason);
     }
 }
 
-/* [Chenlin8023] 对话记录面板入口 */
-static void PDFYHistoryButtonImp(UIButton *self, SEL _cmd) {
-    id responder = [self nextResponder];
-    while (responder && ![responder isKindOfClass:kChatClass]) {
-        responder = [responder nextResponder];
-    }
-    if (!responder) {
-        PDPhotoLog(@"history tap: chat controller not found");
-        return;
-    }
-    PDFYPhotoToggleHistory((PDChatController *)responder);
-}
-
-/* [Chenlin8023] 导入目录：复制路径到剪贴板（Filza 地址栏粘贴直达）。
-   不做拉起 Filza——openApplicationWithBundleID 同步 XPC 会卡主线程且无法带路径。 */
-static void PDFYPhotoCopyImportsPath(PDChatController *chat, NSString *root) {
-    NSString *dir = [root stringByAppendingPathComponent:@"imports"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES attributes:nil error:NULL];
-    [UIPasteboard generalPasteboard].string = dir;
-    if (kPickerDelegate && chat) {
-        [kPickerDelegate alertOnChat:chat
-                               title:@"导入目录（路径已复制）"
-                             message:[NSString stringWithFormat:
-                                      @"%@ 在 Filza 地址栏粘贴即可直达；把文件放进后，对大鲸鱼说「读一下 imports 里的文件」。", dir]];
-    }
-    PDPhotoLog(@"imports path copied: %@", dir);
+static void PDFYPhotoButtonImp(UIButton *self, SEL _cmd) {
+    PDFYPhotoButtonTapped(self);
 }
 
 #pragma mark - hook
-
-#ifdef PDFY_MOD
-/* [fullmod] 合并 say 拍：让"一次说完整个答案"的完整回复落进同一个气泡。
-   两级合并：payload 内 beats>1 → 合成一拍；队列尾也是 say 且未在播 → 文本并入。
-   逐字显示（revealNext）照旧，视觉上等于"完整答案流式打进一个气泡"。 */
-static IMP orig_enqueuePresentation = NULL;
-
-static void hooked_enqueuePresentation(PDChatController *self, SEL _cmd, NSDictionary *payload) {
-    @try {
-        if ([payload isKindOfClass:[NSDictionary class]]
-            && [[payload objectForKeyedSubscript:@"kind"] isEqual:@"say"]) {
-            NSMutableDictionary *op = [payload mutableCopy];
-            id beats = [op objectForKeyedSubscript:@"beats"];
-            if ([beats isKindOfClass:[NSArray class]] && [beats count] > 1) {
-                NSMutableString *joined = [NSMutableString string];
-                for (id beat in beats) {
-                    NSString *t = [beat isKindOfClass:[NSDictionary class]]
-                                  ? [beat objectForKeyedSubscript:@"text"] : nil;
-                    if (t.length) {
-                        if (joined.length) [joined appendString:@"\n"];
-                        [joined appendString:t];
-                    }
-                }
-                id first = [beats firstObject];
-                if ([first isKindOfClass:[NSDictionary class]]) {
-                    NSMutableDictionary *merged = [first mutableCopy];
-                    [merged setObject:[NSString stringWithString:joined] forKeyedSubscript:@"text"];
-                    [op setObject:[NSArray arrayWithObject:merged] forKeyedSubscript:@"beats"];
-                    PDPhotoLog(@"merge beats: %lu -> 1", (unsigned long)[beats count]);
-                }
-            }
-            id queue = [self valueForKey:@"queue"];
-            id current = [self valueForKey:@"current"];
-            if ([queue isKindOfClass:[NSArray class]] && [queue count] > 0) {
-                id last = [queue lastObject];
-                if ([last isKindOfClass:[NSDictionary class]]
-                    && [[last objectForKeyedSubscript:@"kind"] isEqual:@"say"]
-                    && last != current) {
-                    id lastBeats = [last objectForKeyedSubscript:@"beats"];
-                    id newBeats = [op objectForKeyedSubscript:@"beats"];
-                    if ([lastBeats isKindOfClass:[NSArray class]] && [lastBeats count] > 0
-                        && [newBeats isKindOfClass:[NSArray class]] && [newBeats count] > 0) {
-                        NSMutableArray *lb = [lastBeats mutableCopy];
-                        id lastBeat = [lb lastObject];
-                        id newBeat = [newBeats firstObject];
-                        NSString *lt = [lastBeat isKindOfClass:[NSDictionary class]]
-                                       ? [lastBeat objectForKeyedSubscript:@"text"] : nil;
-                        NSString *nt = [newBeat isKindOfClass:[NSDictionary class]]
-                                       ? [newBeat objectForKeyedSubscript:@"text"] : nil;
-                        if ([lt isKindOfClass:[NSString class]] && [nt isKindOfClass:[NSString class]]) {
-                            NSMutableDictionary *mb = [lastBeat mutableCopy];
-                            [mb setObject:[NSString stringWithFormat:@"%@\n%@", lt, nt]
-                                   forKeyedSubscript:@"text"];
-                            [lb removeObjectAtIndex:lb.count - 1];
-                            [lb addObject:mb];
-                            [op setObject:lb forKeyedSubscript:@"beats"];
-                            // 文本已并入队列尾项：不再入列新项
-                            ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, op);
-                            PDPhotoLog(@"queue-merged say into previous");
-                            return;
-                        }
-                    }
-                }
-            }
-            ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, op);
-            return;
-        }
-    } @catch (NSException *e) {
-        PDPhotoLog(@"merge exception: %@", e.reason);
-    }
-    ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, payload);
-}
-#endif
 
 static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
     ((void (*)(id, SEL))orig_layoutBubbles)(self, _cmd);
@@ -699,7 +298,6 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
             [btn setTitle:@"📷" forState:UIControlStateNormal];
             [btn setTag:kPDPhotoTag];
             [btn setAccessibilityLabel:@"从相册选择图片"];
-            // 点击指向动态注册在 UIButton 上的 PDFYPhotoButtonTapped:（见构造函数）
             [btn addTarget:btn
                     action:@selector(PDFYPhotoButtonTapped:)
           forControlEvents:UIControlEventTouchUpInside];
@@ -707,41 +305,16 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
             PDPhotoLog(@"photo button created");
         }
 
-        /* [Chenlin8023] 对话记录按钮：closeButton 左侧，tag 9528 */
-        UIButton *hist = (UIButton *)[bubble viewWithTag:9528];
-        if (!hist) {
-            hist = [UIButton buttonWithType:UIButtonTypeSystem];
-            [hist setTitle:@"≡" forState:UIControlStateNormal];
-            [hist setTag:9528];
-            [hist setAccessibilityLabel:@"对话记录"];
-            [hist addTarget:hist
-                     action:@selector(PDFYHistoryTapped:)
-           forControlEvents:UIControlEventTouchUpInside];
-            [bubble addSubview:hist];
-            PDPhotoLog(@"history button created");
-        }
-
+        /* 位置：内层输入框 ↔ 外层气泡之间的空隙带（inputFrame 底边以下）。
+           该带在原版布局中恒为 22.5u，任何气泡尺寸下不与输入框重叠。 */
         double unit = [self unit] > 0 ? [self unit] : 1.0;
-        /* [Chenlin8023] 按钮放进「内层输入框 ↔ 外层气泡」之间的 22.5u 空隙带：
-           inputFrame 底边以下、气泡底边以上，任何尺寸下都不与输入框重叠 */
         CGRect frameRect = [[self inputFrame] frame];
         CGFloat bandY = CGRectGetMaxY(frameRect);
         CGFloat bandH = 18.0 * unit;
         [btn setFrame:CGRectMake(18.0 * unit, bandY, bandH, bandH)];
-        UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
-        if (hist2) {
-            [hist2 setFrame:CGRectMake(40.0 * unit, bandY, bandH, bandH)];
-        }
     } @catch (NSException *e) {
         PDPhotoLog(@"layout hook exception: %@", e.reason);
     }
-}
-
-// 点击桥接：UIButton 不能直接 target 一个 C 函数，用 block 关联对象 + 
-// UIControl 事件无法直调 block —— 改用 runtime 动态实现：
-// 给按钮实例加一个 method（imp 指向 C 函数），addTarget 指向它。
-static void PDFYPhotoButtonImp(UIButton *self, SEL _cmd) {
-    PDFYPhotoButtonTapped(self);
 }
 
 #pragma mark - 构造
@@ -763,29 +336,11 @@ static void PDFYPhotoInit(void) {
                     return;
                 }
                 orig_layoutBubbles = method_setImplementation(m, (IMP)hooked_layoutBubbles);
-                /* [Chenlin8023] scheduleDismiss 不再 hook：其 timer block 同时驱动
-                   面板关闭与拍间节奏，强延会造成回复推进卡死（实测）。回退原版节奏。 */
-#ifdef PDFY_MOD
-                SEL presSel = NSSelectorFromString(@"enqueuePresentation:");
-                Method pm = class_getInstanceMethod(kChatClass, presSel);
-                if (pm) {
-                    orig_enqueuePresentation = method_setImplementation(pm, (IMP)hooked_enqueuePresentation);
-                    PDPhotoLog(@"merge hook installed (fullmod)");
-                } else {
-                    PDPhotoLog(@"enqueuePresentation not found; merge disabled");
-                }
-#endif
 
-                // 为按钮实例注册动态方法：PDFYPhotoButtonTapped:
-                // （所有 UIButton 实例共用，tag 区分；对其他按钮无副作用，
-                //  因为只有我们 addTarget 到这个 SEL）
                 class_addMethod([UIButton class],
                                 NSSelectorFromString(@"PDFYPhotoButtonTapped:"),
                                 (IMP)PDFYPhotoButtonImp, "v@:@");
-                class_addMethod([UIButton class],
-                                NSSelectorFromString(@"PDFYHistoryTapped:"),
-                                (IMP)PDFYHistoryButtonImp, "v@:@");
-                PDPhotoLog(@"constructor done (hook installed)");
+                PDPhotoLog(@"constructor done (layout hook installed)");
             } @catch (NSException *e) {
                 PDPhotoLog(@"constructor exception: %@", e.reason);
             }
