@@ -158,7 +158,13 @@ PY
 
 
 echo "== 8. fullmod 变体（提示词等长补丁 + 合并拍 hook） =="
-[ -f "$PHOTOMOD_DYLIB" ] || { echo "缺少 PDFYPhotoMod.dylib" >&2; exit 2; }
+# fullmod 依赖 PDFYPhotoMod.dylib（合并拍 hook 变体）。本线已把 Mod target 从
+# Makefile 移除（HANDOFF §5：按钮/记录面板重构后不再需要），所以这里按
+# 「未产出即跳过」处理，不能当成构建失败——否则整条 CI 会在源版包已成功之后挂掉。
+if [ ! -f "$PHOTOMOD_DYLIB" ]; then
+    echo "跳过 fullmod 变体：未找到 PDFYPhotoMod.dylib（Makefile 无 Mod target，属预期）"
+    exit 0
+fi
 WORK2=$(mktemp -d)
 if command -v dpkg-deb >/dev/null 2>&1; then
     dpkg-deb -x "$BASE_DEB" "$WORK2/root"
