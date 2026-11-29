@@ -196,9 +196,10 @@ def sel_string(sl, va, nargs):
     good = [s for s in cands
             if s and all(32 <= ord(ch) < 127 for ch in s)
             and all(ch.isalnum() or ch in '_:.' for ch in s)]
-    for s in good:
-        if s.count(':') == nargs:
-            return s
+    matching = [s for s in good if s.count(':') == nargs]
+    if matching:
+        # 同名槽位可能同时读出「短垃圾 token」与「真选择器」，取更长的那个
+        return max(matching, key=len)
     return good[0] if good else None
 
 
@@ -241,6 +242,28 @@ def read_methods(sl, base_methods):
     return out
 
 
+def read_properties(sl, base_props):
+    """Property names from class_ro_t.baseProperties (authoritative accessors)."""
+    out = set()
+    if not base_props:
+        return out
+    cnt = sl.u32(base_props + 4)
+    if cnt is None or cnt >= 0x4000:
+        return out
+    for k in range(cnt):
+        entry_va = base_props + 8 + k * 8
+        prop = sl.ptr(entry_va)
+        if not prop:
+            continue
+        name_va = sl.ptr(prop)
+        name = sl.cstr(name_va) if name_va else None
+        if not name or not all(32 <= ord(c) < 127 for c in name):
+            continue
+        out.add(name)
+        out.add('set' + name[0].upper() + name[1:] + ':')
+    return out
+
+
 def class_surface(sl):
     cl = sl.sects.get(('__DATA', '__objc_classlist')) or sl.sects.get(('__DATA_CONST', '__objc_classlist'))
     if cl is None:
@@ -261,8 +284,9 @@ def class_surface(sl):
         if not name:
             continue
         methods = read_methods(sl, sl.ptr(ro + 0x20))
-        result.setdefault(name, set()).update(
-            m[0] for m in methods if not m[0].startswith('.'))
+        sels = result.setdefault(name, set())
+        sels.update(m[0] for m in methods if not m[0].startswith('.'))
+        sels.update(read_properties(sl, sl.ptr(ro + 0x40)))
     # categories merged into their class
     for seg in ('__DATA', '__DATA_CONST'):
         cat = sl.sects.get((seg, '__objc_catlist'))
@@ -281,8 +305,9 @@ def class_surface(sl):
             if not cname:
                 continue
             ms = read_methods(sl, sl.ptr(catva + 16))
-            result.setdefault(cname, set()).update(
-                m[0] for m in ms if not m[0].startswith('.'))
+            csels = result.setdefault(cname, set())
+            csels.update(m[0] for m in ms if not m[0].startswith('.'))
+            csels.update(read_properties(sl, sl.ptr(catva + 0x28)))
     return result
 
 
