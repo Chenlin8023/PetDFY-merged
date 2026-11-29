@@ -286,8 +286,7 @@ static void hooked_enqueuePresentation(PDChatController *self, SEL _cmd, NSDicti
                     NSString *t = [beat isKindOfClass:[NSDictionary class]]
                                   ? [beat objectForKeyedSubscript:@"text"] : nil;
                     if (t.length) {
-                        if (joined.length) [joined appendString:@"
-"];
+                        if (joined.length) [joined appendString:@"\n"];
                         [joined appendString:t];
                     }
                 }
@@ -319,11 +318,7 @@ static void hooked_enqueuePresentation(PDChatController *self, SEL _cmd, NSDicti
                                        ? [newBeat objectForKeyedSubscript:@"text"] : nil;
                         if ([lt isKindOfClass:[NSString class]] && [nt isKindOfClass:[NSString class]]) {
                             NSMutableDictionary *mb = [lastBeat mutableCopy];
-                            [mb setObject:[lt stringByAppendingString:@"
-"] ?: lt forKeyedSubscript:@"text"];
-                            // 重建最后拍文本
-                            [mb setObject:[NSString stringWithFormat:@"%@
-%@", lt, nt]
+                            [mb setObject:[NSString stringWithFormat:@"%@\n%@", lt, nt]
                                    forKeyedSubscript:@"text"];
                             [lb removeObjectAtIndex:lb.count - 1];
                             [lb addObject:mb];
