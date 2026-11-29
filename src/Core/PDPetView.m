@@ -589,7 +589,7 @@
     if (!gesture || gesture.state != UIGestureRecognizerStateEnded) return;
 
     /* [Chenlin8023] 探针：双击各闸门状态，定位"双击无反应" */
-    PDDiag(@"doubleTap: eligible=%d interactive=%d mode=%@ handler=%@ action=%@",
+    PDDiagLog(@"doubleTap: eligible=%d interactive=%d mode=%@ handler=%@ action=%@",
            (int)[self tapEligible], (int)[self interactionEnabled],
            [[[self renderer] liveRig] motion].mode ?: @"-",
            [self gestureActionHandler] ? @"yes" : @"nil",
@@ -619,7 +619,7 @@
     BOOL enabled = resolved.length != 0 && ![resolved isEqualToString:@"none"];
     [self.singleTapRecognizer setEnabled:YES];
     [self.doubleTapRecognizer setEnabled:enabled];
-    PDDiag(@"setDoubleTapAction: resolved=%@ doubleRecognizer=%d", resolved, enabled);
+    PDDiagLog(@"setDoubleTapAction: resolved=%@ doubleRecognizer=%d", resolved, enabled);
 }
 
 /// 47 条指令。同上，但只开关长按识别器。

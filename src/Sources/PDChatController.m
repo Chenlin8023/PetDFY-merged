@@ -1229,17 +1229,17 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 // Observed 0x19ac0
 - (void)showComposer {
-    PDDiag(@"showComposer: entry closed=%d current=%@", (int)[self closed],
+    PDDiagLog(@"showComposer: entry closed=%d current=%@", (int)[self closed],
            [self current][@"kind"] ?: @"none");
     if ([self closed]) {
-        PDDiag(@"showComposer SKIP: closed");
+        PDDiagLog(@"showComposer SKIP: closed");
         return;
     }
     [self cancelVoiceInput];
     [self loadViewIfNeeded];
     // 0xfaf10 / 0xfc770：kind == ask 时不弹输入框
     if ([self.current[@"kind"] isEqual:@"ask"]) {
-        PDDiag(@"showComposer SKIP: current is ask");
+        PDDiagLog(@"showComposer SKIP: current is ask");
         return;
     }
     [self stopSpeech];
@@ -1270,7 +1270,7 @@ static inline double PDClampD(double v, double lo, double hi) {
     dispatch_async(dispatch_get_main_queue(), ^{
         typeof(self) strongSelf = self;
         if (!strongSelf) return;
-        PDDiag(@"showComposer: bubbles input=%@ reply=%@ view=%@",
+        PDDiagLog(@"showComposer: bubbles input=%@ reply=%@ view=%@",
                NSStringFromCGRect([strongSelf.inputBubble frame]),
                NSStringFromCGRect([strongSelf.replyBubble frame]),
                NSStringFromCGRect([[strongSelf view] frame]));
