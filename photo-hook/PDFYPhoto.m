@@ -38,12 +38,43 @@ static NSString * const kPDPhotoButtonTagKey = @"PDFYPhotoButton";
 
 static const NSInteger kPDPhotoTag = 9527;
 
+/// 日志：syslog（NSLog，前缀 [PDFYPhoto]）+ 落盘 Media/PDFYPhoto.log。
+/// 路径经 NSHomeDirectory() 运行时拼接（SpringBoard home=/var/mobile），
+/// 不写硬编码路径字面量。超过 256KB 自动清空（与还原线 PDDiagLog 同策略）。
 static void PDPhotoLog(NSString *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
     NSLog(@"[PDFYPhoto] %@", msg);
+
+    @try {
+        static NSString *path = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            path = [[NSHomeDirectory() stringByAppendingPathComponent:@"Media"]
+                    stringByAppendingPathComponent:@"PDFYPhoto.log"];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:path]) {
+                [fm createFileAtPath:path contents:nil attributes:nil];
+            }
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
+            if ([attrs[NSFileSize] unsignedLongLongValue] > 256 * 1024) {
+                [[NSData data] writeToFile:path atomically:YES];
+            }
+        });
+        if (!path) return;
+        NSString *line = [NSString stringWithFormat:@"%.0f %@\n",
+                          [[NSDate date] timeIntervalSince1970], msg];
+        NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!h) return;
+        [h seekToEndOfFile];
+        [h writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [h synchronizeFile];
+        [h closeFile];
+    } @catch (NSException *e) {
+        // 日志失败不影响功能
+    }
 }
 
 #pragma mark - 选择器回调
@@ -136,7 +167,12 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
         for (UIImage *image in images) {
             if (entries.count >= 4) break;
             NSDictionary *entry = PDPhotoNormalizeEntry(image);
-            if (entry) [entries addObject:entry];
+            if (entry) {
+                PDPhotoLog(@"entry: %lu bytes, %@x%@",
+                           (unsigned long)[entry[@"data"] length],
+                           entry[@"width"], entry[@"height"]);
+                [entries addObject:entry];
+            }
         }
         if (entries.count == 0) {
             [self alertOnChat:chat title:@"无法添加图片" message:@"图片解码失败。"];
@@ -234,6 +270,12 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
 
 static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
     ((void (*)(id, SEL))orig_layoutBubbles)(self, _cmd);
+
+    static BOOL loggedActive = NO;
+    if (!loggedActive) {
+        loggedActive = YES;
+        PDPhotoLog(@"layout hook active (orig=%p)", orig_layoutBubbles);
+    }
 
     @try {
         UIView *bubble = [[self inputFrame] superview];
