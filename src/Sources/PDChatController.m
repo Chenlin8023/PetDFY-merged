@@ -555,7 +555,7 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     }
     [photo setHidden:(photoW <= 0)];
     [photo setFrame:CGRectMake(0, 0, photoW, h)];
-    [[self composer] setFrame:CGRectMake(photoW, 0, textW, h)];
+    [_composer setFrame:CGRectMake(photoW, 0, textW, h)];
     [[self sendButton] setFrame:CGRectMake(w - sendW, 0, sendW, h)];
 }
 
@@ -648,7 +648,7 @@ static inline double PDClampD(double v, double lo, double hi) {
 
     NSString *text = [[[self composer] text] stringByTrimmingCharactersInSet:
                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSArray *images = [[self composer] images];
+    NSArray *images = [_composer images];
 
     if (text.length == 0 && [images count] == 0) return;
     if ([[self composer] markedTextRange]) return;      // 输入法还在组合，不发送
@@ -689,7 +689,7 @@ static inline double PDClampD(double v, double lo, double hi) {
     [self advanceQueue];
 
     // 发送完成：清空待发图片容器与托盘
-    [[self composer] clearImages];
+    [_composer clearImages];
     [self syncImageTray];
 }
 
@@ -1903,7 +1903,7 @@ static NSData *PDNormalizeImageForSend(UIImage *image) {
     for (UIImage *image in images) {
         if (![image isKindOfClass:[UIImage class]]) continue;
         NSData *data = PDNormalizeImageForSend(image);
-        if (data) [[self composer] appendImageData:data];
+        if (data) [_composer appendImageData:data];
     }
     [self syncImageTray];
     [self setPreparingImages:NO];
@@ -1912,7 +1912,7 @@ static NSData *PDNormalizeImageForSend(UIImage *image) {
 /// [Chenlin8023] 托盘与 composer 容器对齐：由 composer.images 重建条目并刷新。
 - (void)syncImageTray {
     NSMutableArray *entries = [NSMutableArray array];
-    for (NSData *data in [[self composer] images]) {
+    for (NSData *data in [_composer images]) {
         UIImage *img = [UIImage imageWithData:data];
         if (!img) continue;
         [entries addObject:@{ @"image": img, @"data": data }];
@@ -1929,7 +1929,7 @@ static NSData *PDNormalizeImageForSend(UIImage *image) {
     (void)button;
     if (![PDAIPreference(@"AIAcceptImages", @YES) boolValue]) return;
     if (@available(iOS 14.0, *)) {
-        NSUInteger remaining = 4 - [[[self composer] images] count];
+        NSUInteger remaining = 4 - [[_composer images] count];
         if (remaining == 0) return;
         PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
         [config setFilter:[PHPickerFilter imagesFilter]];
@@ -1969,7 +1969,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     if (images.count == 0) return;
     for (UIImage *image in images) {
         NSData *data = PDNormalizeImageForSend(image);
-        if (data) [[self composer] appendImageData:data];
+        if (data) [_composer appendImageData:data];
     }
     [self syncImageTray];
 }
