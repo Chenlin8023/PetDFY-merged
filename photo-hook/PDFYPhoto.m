@@ -339,6 +339,7 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
 
 /* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
 static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat);
+static void PDFYPhotoOpenImportsDir(PDChatController *chat, NSString *root);
 
 static void PDFYPhotoButtonTapped(UIButton *button) {
     @try {
@@ -361,6 +362,14 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         PDFYPhotoImportFilesFromPasteboard(chat);
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"打开导入目录" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        NSString *root = PDFYPhotoWorkspaceRoot();
+        if (!root) {
+            if (kPickerDelegate) [kPickerDelegate alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
+            return;
+        }
+        PDFYPhotoOpenImportsDir(chat, root);
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [chat presentViewController:sheet animated:YES completion:nil];
@@ -416,6 +425,196 @@ static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat) {
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
         [kPickerDelegate deliverFileURLs:fileURLs toChat:chat];
     });
+}
+
+
+#pragma mark - [Chenlin8023] 对话记录面板（内建，解决"翻记录不方便/看不出思考中"）
+
+static NSString *PDFYPhotoServiceBusy(void) {
+    @try {
+        Class overlayCls = NSClassFromString(@"PDOverlayController");
+        SEL shared = NSSelectorFromString(@"sharedController");
+        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return @"?";
+        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
+        id ai = [overlay valueForKey:@"ai"];
+        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
+                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
+        if (!svc) return @"?";
+        id busy = [svc valueForKey:@"busy"];
+        if ([busy isKindOfClass:[NSNumber class]] && [busy boolValue]) return @"思考中…";
+        return @"空闲";
+    } @catch (NSException *e) {
+        return @"?";
+    }
+}
+
+static NSArray *PDFYPhotoServiceHistory(void) {
+    @try {
+        Class overlayCls = NSClassFromString(@"PDOverlayController");
+        SEL shared = NSSelectorFromString(@"sharedController");
+        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return nil;
+        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
+        id ai = [overlay valueForKey:@"ai"];
+        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
+                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
+        if (!svc) return nil;
+        id history = [svc respondsToSelector:NSSelectorFromString(@"mutableHistory")]
+                     ? ((id (*)(id, SEL))objc_msgSend)(svc, NSSelectorFromString(@"mutableHistory")) : nil;
+        if ([history isKindOfClass:[NSArray class]]) return history;
+    } @catch (NSException *e) {
+        PDPhotoLog(@"history fetch exception: %@", e.reason);
+    }
+    return nil;
+}
+
+@interface PDFYHistoryViewController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSString *> *rowTexts;
+@property (nonatomic, strong) NSTimer *refreshTimer;
+@end
+
+@implementation PDFYHistoryViewController
+- (instancetype)initWithStyle:(UITableViewStyle)style {
+    self = [super initWithStyle:style];
+    if (self) _rowTexts = [NSMutableArray array];
+    return self;
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // 状态行 2 秒自刷（busy 可见）
+    __weak typeof(self) w = self;
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(__unused NSTimer *t) {
+        [w reloadData];
+    }];
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    [self.refreshTimer invalidate];
+    self.refreshTimer = nil;
+    [super viewDidDisappear:animated];
+}
+
+- (void)reloadData {
+    NSMutableArray *rows = [NSMutableArray array];
+    NSArray *history = PDFYPhotoServiceHistory();
+    for (id item in history) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSString *role = [item objectForKeyedSubscript:@"role"] ?: @"?";
+        id content = [item objectForKeyedSubscript:@"text"]
+                     ?: [item objectForKeyedSubscript:@"content"];
+        if (![content isKindOfClass:[NSString class]]) content = [content description] ?: @"";
+        NSString *text = content;
+        if ([text length] > 400) text = [[text substringToIndex:400] stringByAppendingString:@"…"];
+        NSString *tag = [role isEqualToString:@"user"] ? @"🧑" : @"🐟";
+        [rows addObject:[NSString stringWithFormat:@"%@ %@", tag, text]];
+    }
+    self.rowTexts = rows;
+    [self.tableView reloadData];
+    if ([rows count]) {
+        NSIndexPath *last = [NSIndexPath indexPathForRow:([rows count] - 1) inSection:0];
+        [self.tableView scrollToRowAtIndexPath:last
+                              atScrollPosition:UITableViewScrollPositionBottom animated:NO];
+    }
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)[self.rowTexts count];
+}
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    static NSString *ident = @"PDFYHistCell";
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:ident];
+    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                             reuseIdentifier:ident];
+    cell.textLabel.numberOfLines = 0;
+    cell.textLabel.font = [UIFont systemFontOfSize:13];
+    cell.textLabel.text = [self.rowTexts objectAtIndexedSubscript:(NSUInteger)ip.row];
+    return cell;
+}
+@end
+
+/* 记录面板入口：内嵌在 PDFYPhoto.m 里的轻量列表，顶部常驻"思考中/空闲"状态 */
+static void PDFYPhotoOpenHistory(void) {
+    @try {
+        PDFYHistoryViewController *vc = [[PDFYHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
+        [vc setTitle:@"对话记录"];
+        UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithTitle:@"刷新"
+            style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"reloadData")];
+        UIBarButtonItem *busy = [[UIBarButtonItem alloc] initWithTitle:PDFYPhotoServiceBusy()
+            style:UIBarButtonItemStylePlain target:nil action:NULL];
+        [vc navigationItem].rightBarButtonItem = refresh;
+        [vc navigationItem].leftBarButtonItem = busy;
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        nav.modalPresentationStyle = UIModalPresentationFormSheet;
+        // 从聊天控制器present（沿响应链找）
+        Class overlayCls = NSClassFromString(@"PDOverlayController");
+        SEL shared = NSSelectorFromString(@"sharedController");
+        id overlay = ([overlayCls respondsToSelector:shared])
+                     ? ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared) : nil;
+        id chat = [overlay valueForKey:@"chatController"];
+        if ([chat isKindOfClass:NSClassFromString(@"PDChatController")]) {
+            [chat presentViewController:nav animated:YES completion:^{
+                // 状态行 1 秒自刷（busy 变化可见）
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    // viewDidLoad 后持续刷新由用户点"刷新"驱动 + viewWillAppear
+                });
+            }];
+            PDPhotoLog(@"history panel opened");
+        } else {
+            PDPhotoLog(@"history: chat controller unavailable");
+        }
+    } @catch (NSException *e) {
+        PDPhotoLog(@"history open exception: %@", e.reason);
+    }
+}
+
+/* 气泡常驻：scheduleDismiss 延长（原版按剩余字数/speed 自动关聊天面板） */
+static IMP orig_scheduleDismiss = NULL;
+
+static void hooked_scheduleDismiss(id self, SEL _cmd) {
+    ((void (*)(id, SEL))orig_scheduleDismiss)(self, _cmd);
+    @try {
+        id timer = [self valueForKey:@"dismissTimer"];
+        if ([timer isKindOfClass:[NSTimer class]]) {
+            NSTimer *t = (NSTimer *)timer;
+            NSTimeInterval left = [t fireDate].timeIntervalSinceNow;
+            if (left > 0 && left < 120.0) {
+                [t setFireDate:[NSDate dateWithTimeIntervalSinceNow:120.0]];
+            }
+        }
+    } @catch (NSException *e) {
+        PDPhotoLog(@"dismiss hook exception: %@", e.reason);
+    }
+}
+
+/* [Chenlin8023] 对话记录面板入口 */
+static void PDFYHistoryButtonImp(UIButton *self, SEL _cmd) {
+    PDFYPhotoOpenHistory();
+}
+
+/* [Chenlin8023] 打开导入目录：用 LSApplicationWorkspace 拉起 Filza（文件放进 imports/） */
+static void PDFYPhotoOpenImportsDir(PDChatController *chat, NSString *root) {
+    NSString *dir = [root stringByAppendingPathComponent:@"imports"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    BOOL opened = NO;
+    @try {
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsCls) {
+            id ws = ((id (*)(id, SEL))objc_msgSend)(wsCls, NSSelectorFromString(@"defaultWorkspace"));
+            SEL open = NSSelectorFromString(@"openApplicationWithBundleID:");
+            if (ws && [ws respondsToSelector:open]) {
+                opened = (BOOL)((BOOL (*)(id, SEL, id))objc_msgSend)(ws, open,
+                                                                     @"com.tigisoftware.Filza");
+            }
+        }
+    } @catch (NSException *e) {
+        PDPhotoLog(@"open filza exception: %@", e.reason);
+    }
+    if (kPickerDelegate && chat) {
+        [kPickerDelegate alertOnChat:chat
+                               title:opened ? @"已打开 Filza" : @"请手动打开 Filza"
+                             message:([NSString stringWithFormat:
+                                       @"把文件放入：%@
+（imports/ 目录里的文件 AI 可用 read_file 读取）", dir]);
+    }
+    PDPhotoLog(@"open imports dir: %@ opened=%d", dir, opened);
 }
 
 #pragma mark - hook
@@ -520,8 +719,29 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
             PDPhotoLog(@"photo button created");
         }
 
+        /* [Chenlin8023] 对话记录按钮：closeButton 左侧，tag 9528 */
+        UIButton *hist = (UIButton *)[bubble viewWithTag:9528];
+        if (!hist) {
+            hist = [UIButton buttonWithType:UIButtonTypeSystem];
+            [hist setTitle:@"≡" forState:UIControlStateNormal];
+            [hist setTag:9528];
+            [hist setAccessibilityLabel:@"对话记录"];
+            [hist addTarget:hist
+                     action:@selector(PDFYHistoryTapped:)
+           forControlEvents:UIControlEventTouchUpInside];
+            [bubble addSubview:hist];
+            PDPhotoLog(@"history button created");
+        }
+
         double unit = [self unit] > 0 ? [self unit] : 1.0;
         [btn setFrame:CGRectMake(6.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
+        UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
+        if (hist2) {
+            UIButton *cb = (UIButton *)[[self closeButton] isKindOfClass:[UIButton class]]
+                           ? (UIButton *)[self closeButton] : nil;
+            CGFloat cbX = cb ? CGRectGetMinX([cb frame]) : ([bubble bounds].size.width - 30.0 * unit);
+            [hist2 setFrame:CGRectMake(MAX(2.0, cbX - 26.0 * unit), 5.0 * unit, 24.0 * unit, 24.0 * unit)];
+        }
     } @catch (NSException *e) {
         PDPhotoLog(@"layout hook exception: %@", e.reason);
     }
@@ -553,6 +773,15 @@ static void PDFYPhotoInit(void) {
                     return;
                 }
                 orig_layoutBubbles = method_setImplementation(m, (IMP)hooked_layoutBubbles);
+                /* [Chenlin8023] 气泡常驻：scheduleDismiss 后重置延时到 120s */
+                {
+                    SEL sd = NSSelectorFromString(@"scheduleDismiss");
+                    Method sm = class_getInstanceMethod(kChatClass, sd);
+                    if (sm) {
+                        orig_scheduleDismiss = method_setImplementation(sm, (IMP)hooked_scheduleDismiss);
+                        PDPhotoLog(@"scheduleDismiss hook installed (120s keep)");
+                    }
+                }
 #ifdef PDFY_MOD
                 SEL presSel = NSSelectorFromString(@"enqueuePresentation:");
                 Method pm = class_getInstanceMethod(kChatClass, presSel);
@@ -570,6 +799,9 @@ static void PDFYPhotoInit(void) {
                 class_addMethod([UIButton class],
                                 NSSelectorFromString(@"PDFYPhotoButtonTapped:"),
                                 (IMP)PDFYPhotoButtonImp, "v@:@");
+                class_addMethod([UIButton class],
+                                NSSelectorFromString(@"PDFYHistoryTapped:"),
+                                (IMP)PDFYHistoryButtonImp, "v@:@");
                 PDPhotoLog(@"constructor done (hook installed)");
             } @catch (NSException *e) {
                 PDPhotoLog(@"constructor exception: %@", e.reason);
