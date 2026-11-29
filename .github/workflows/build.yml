@@ -81,6 +81,14 @@ jobs:
           make clean 2>&1 | tail -5 || true
           make package FINALPACKAGE=1 DEBUG=0 2>&1 | tee build.log
 
+      - name: Selector parity gate (rebuilt source vs shipped binary)
+        run: |
+          set -euo pipefail
+          python3 tools/objc_surface.py \
+            --baseline vendor/base/PetDFY_1.2.1_RootHide.deb \
+            --built "$(ls -1 packages/com.ojbkclub.petdfy_*.deb | head -1)" \
+            --json selector-parity.json | tee parity.log
+
       - name: Build full package (original binary + hooks)
         run: |
           set -euo pipefail
@@ -145,4 +153,6 @@ jobs:
             build.log
             layout.log
             prefs.log
+            parity.log
+            selector-parity.json
           if-no-files-found: ignore
