@@ -87,7 +87,7 @@ Package: com.chenlin8023.petdfy.full
 Name: 大肥鱼·增强版（原版 + 相册选图 + 持续录音）
 Version: 1.2.1-2+full.${FULL_BUILD}
 Architecture: iphoneos-arm64e
-Description: 原版 PetDFY 1.2.1 二进制逐字节未动；叠加相册选图（PHPicker，点 📋 左上角按钮）、语音持续录音（吞 VAD 自动断句）、高级协议使用说明。安装前卸载其他大肥鱼包。
+Description: 原版 PetDFY 1.2.1 二进制逐字节未动；叠加相册选图（PHPicker，点 📷 左上角按钮）、语音持续录音（吞 VAD 自动断句）、高级协议使用说明。安装前卸载其他大肥鱼包。
 Maintainer: Chenlin8023
 Author: 大肥鱼〇V〇（原作） / Chenlin8023（增强）
 Section: Tweaks
