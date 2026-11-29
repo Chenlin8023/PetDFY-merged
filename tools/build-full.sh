@@ -19,7 +19,7 @@ VOICE_DYLIB="${VOICE_DYLIB:-vendor/extra/VoiceEnhance.dylib}"
 VOICE_PLIST="${VOICE_PLIST:-vendor/extra/VoiceEnhance.plist}"
 PROVIDER_PLIST="${PROVIDER_PLIST:-prefs-src/Provider.plist}"
 PHOTO_DYLIB="${PDFYPhoto_DYLIB:-$(find .theos obj build -name 'PDFYPhoto.dylib' -not -path '*legacy*' 2>/dev/null | head -1 || true)}"
-PHOTO_PLIST="${PDFYPhoto_PLIST:-photo-hook/PDFYPhoto.plist}"
+PHOTO_PLIST="${PDFYPhoto_PLIST:-PDFYPhoto.plist}"
 
 echo "== 0. 校验基座与输入 =="
 [ -f "$BASE_DEB" ] || { echo "缺少基座: $BASE_DEB" >&2; exit 2; }
