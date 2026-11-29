@@ -10,6 +10,22 @@
 
 #import "WNPainter.h"
 
+/// 本仓内部扩展签名（WNPainter.m 里也有同名声明，跨 TU 重复声明是被允许的）。
+/// 二进制原签名为 paintEye:open:ix:iy:tilt:glint:highlight:time:context:，
+/// 内部实现多一个 side:，末尾适配器负责把两者接起来。
+@interface WNPainter (PDEyeSide)
+- (void)paintEye:(id)eye
+            open:(double)open
+            side:(NSString *)side
+              ix:(double)ix
+              iy:(double)iy
+            tilt:(double)tilt
+           glint:(double)glint
+       highlight:(id)highlight
+            time:(double)time
+         context:(CGContextRef)context;
+@end
+
 @implementation WNPainter (Eye)
 
 #pragma mark - 三点插值原语
@@ -286,5 +302,49 @@ static inline double WNDoubleForKey(NSDictionary *d, NSString *k, double fb)
     if (snap) CGImageRelease(snap);
 }
 
+#pragma mark - 二进制签名入口（API 对齐）
+
+/// 0x53d90 的**原始选择器**：
+///   paintEye:open:ix:iy:tilt:glint:highlight:time:context:
+///   typeEncoding "v88@0:8@16d24d32d40d48d56@64d72^{CGContext=}80"
+///
+/// 本仓内部实现把「左右眼」从 ix 推导改成了显式 side: 参数（见上），
+/// 因此屏幕上真正调用的是 paintEye:…side:…context:。
+/// 这里补一个原选择器的适配入口，保证：
+///   · 二进制的选择器集合在本仓产物里 1:1 存在（外部 hook / 旧调用方不会
+///     unrecognized selector 崩溃）；
+///   · 语义仍走同一份绘制实现，不产生第二套绘制代码。
+///
+/// side 的取法：eye 载荷里带 "side" 键就用它；否则按 ix 取整奇偶（0→eyeL，1→eyeR），
+/// 这与原实现「keys[(NSUInteger)ix]」取 feat.eyes 的意图一致。
+- (void)paintEye:(id)eye
+             open:(double)open
+               ix:(double)ix
+               iy:(double)iy
+             tilt:(double)tilt
+            glint:(double)glint
+        highlight:(id)highlight
+             time:(double)time
+          context:(CGContextRef)context
+{
+    NSString *side = nil;
+    if ([eye isKindOfClass:[NSDictionary class]]) {
+        id s = ((NSDictionary *)eye)[@"side"];
+        if ([s isKindOfClass:[NSString class]]) side = s;
+    }
+    if (!side) {
+        side = (((NSUInteger)ix) & 1) ? @"eyeR" : @"eyeL";
+    }
+    [self paintEye:eye
+              open:open
+              side:side
+                ix:ix
+                iy:iy
+              tilt:tilt
+             glint:glint
+         highlight:highlight
+              time:time
+           context:context];
+}
 
 @end
