@@ -737,8 +737,7 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
         [btn setFrame:CGRectMake(6.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
         UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
         if (hist2) {
-            UIButton *cb = (UIButton *)[[self closeButton] isKindOfClass:[UIButton class]]
-                           ? (UIButton *)[self closeButton] : nil;
+            UIButton *cb = [self closeButton];
             CGFloat cbX = cb ? CGRectGetMinX([cb frame]) : ([bubble bounds].size.width - 30.0 * unit);
             [hist2 setFrame:CGRectMake(MAX(2.0, cbX - 26.0 * unit), 5.0 * unit, 24.0 * unit, 24.0 * unit)];
         }
