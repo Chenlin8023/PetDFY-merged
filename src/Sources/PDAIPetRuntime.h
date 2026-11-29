@@ -18,7 +18,7 @@
     PDChatService * _service;
     WNMotion * _motion;
     void (^_presentationHandler)(NSDictionary *);
-    void (^_turnHandler)(NSString *);
+    void (^_turnHandler)(BOOL, NSError *);
     void (^_preferencesHandler)(void);
     void (^_devicePreparationHandler)(void (^)(void));
     PDDeviceTools * _deviceTools;
@@ -97,7 +97,7 @@
 @property (nonatomic, strong) WNMotion * motion;
 @property (nonatomic) BOOL visible;
 @property (nonatomic, copy) void (^presentationHandler)(NSDictionary *);
-@property (nonatomic, copy) void (^turnHandler)(NSString *);
+@property (nonatomic, copy) void (^turnHandler)(BOOL busy, NSError *error);
 @property (nonatomic, copy) void (^preferencesHandler)(void);
 @property (nonatomic, copy) void (^devicePreparationHandler)(void (^)(void));
 @property (nonatomic, readonly) BOOL effectiveSound;
@@ -133,8 +133,8 @@
 - (BOOL)visible;
 - (void (^)(NSDictionary *))presentationHandler;
 - (void)setPresentationHandler:(void (^)(NSDictionary *))arg1;
-- (void (^)(NSString *))turnHandler;
-- (void)setTurnHandler:(void (^)(NSString *))arg1;
+- (void (^)(BOOL, NSError *))turnHandler;
+- (void)setTurnHandler:(void (^)(BOOL, NSError *))arg1;
 - (void (^)(void))preferencesHandler;
 - (void)setPreferencesHandler:(void (^)(void))arg1;
 - (void (^)(void (^)(void)))devicePreparationHandler;

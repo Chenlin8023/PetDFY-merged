@@ -116,6 +116,15 @@ static BOOL PDBoolArgument(id value) {
     _service.interruptionHandler = ^{
         [weakRuntime interrupt];
     };
+    /* 回合上下线 → turnHandler。
+     * 依据：二进制里读 turnHandler 的只有 -initWithDataDirectory:（xstub 反查），
+     * 说明原版在 init 里把 service 的回合状态接到自己的 turnHandler 属性上；
+     * overlay 再把它转成 [chat setTurnBusy:error:]（块体 0x6a78）。 */
+    _service.turnStateHandler = ^(BOOL busy, NSError *error) {
+        PDAIPetRuntime *s = weakRuntime;
+        void (^handler)(BOOL, NSError *) = s.turnHandler;
+        if (handler) handler(busy, error);
+    };
     PDInitLog(@"[runtime] chat service ready: %@ configured=%d",
               NSStringFromClass([_service class]), (int)[_service isConfigured]);
 
@@ -1025,12 +1034,14 @@ static BOOL PDBoolArgument(id value) {
     [self tickAt:[[NSDate date] timeIntervalSince1970]];
 }
 
-- (void)present:(id)sender
+- (void)present:(id)payload
 {
-    // 0x3f4f0: 只把 self 交给 presentationHandler
+    // 0x3f4f0：把**载荷本身**交给 presentationHandler（不是 self）。
+    // 依据：五个调用点传的都是 op 字典，且 overlay 侧块体 0x6980 一进来就
+    // 对入参取 objectForKeyedSubscript:@"kind" —— 传 self 会直接抛异常。
     void (^handler)(id) = [self presentationHandler];
     if (handler)
-        handler(self);
+        handler(payload);
 }
 
 - (void)sendText:(NSString *)text

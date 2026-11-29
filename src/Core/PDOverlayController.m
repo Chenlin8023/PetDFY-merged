@@ -505,14 +505,43 @@ static BOOL PDInstallCombinedArchive(void) {
         PDOverlayController *strong = PDOverlayShared();
         if (strong) [strong systemAppearanceDidChange];
     }];
+    /* 展示泵：运行时把要显示的东西打包成 op 字典交给这里。
+     *
+     * 证据（二进制 PDOverlayController start 0x6258-0x6294）：
+     *   块体 0x6980 装进 setPresentationHandler:；块内先取 payload[@"kind"]
+     *   与 @"clearHistory"(CFString @0xfaf30) 比较：
+     *     · 相等 → [self.chatController close]
+     *     · 否则 → [self ensureChat] + [self.chatController enqueuePresentation:payload]
+     *   而运行时侧 -present: 的五个调用点传的都是 op 字典：
+     *     {kind:"say", beats:[…]}（AI 回复）、{kind:"ask"}、{kind:"confirm"}、
+     *     {kind:"interrupted"}、{kind:"closeAsk"}、{kind:"clearHistory"}
+     * 恢复版此前把这里写成「只 applyAppearance」，于是 present: 再也没人接，
+     * 回复永远上不了屏幕。
+     */
     [ai setPresentationHandler:^(id payload) {
         PDOverlayController *strong = PDOverlayShared();
-        if (strong) [strong applyAppearance];
+        if (strong == nil) return;
+        if ([payload isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *op = (NSDictionary *)payload;
+            if ([[op objectForKeyedSubscript:@"kind"] isEqual:@"clearHistory"]) {
+                [[strong chatController] close];
+                return;
+            }
+            [strong ensureChat];
+            [[strong chatController] enqueuePresentation:op];
+            return;
+        }
+        // 非字典载荷：旧行为保留（外观刷新），避免丢事件
+        [strong applyAppearance];
     }];
-    [ai setTurnHandler:^(NSString *state) {
-        (void)state;
+
+    /* 回合状态：块体 0x6a78 装进 setTurnHandler:，签名 (BOOL, NSError *)，直接转
+     * [chat setTurnBusy:error:]（块内 0x6b04 = bl setTurnBusy:error:）。
+     * 反查依据：0x6a90 mov x19,x1；0x6ae0 cbz w19 —— 第一参按 32 位布尔用。 */
+    [ai setTurnHandler:^(BOOL busy, NSError *error) {
         PDOverlayController *strong = PDOverlayShared();
-        if (strong) [strong setLastSize:CGSizeZero];
+        if (strong == nil) return;
+        [[strong chatController] setTurnBusy:busy error:error];
     }];
     [ai setPreferencesHandler:^{
         PDOverlayController *strong = PDOverlayShared();
@@ -1295,21 +1324,7 @@ static BOOL PDIsDeviceLocked(void) {
         return [[s ai] effectiveSound];                 // 0x9064
     }];
 
-    /* 会话回合状态 → 对话框忙态。
-     *
-     * 依据：PDChatController 的 -setTurnBusy:error: 是唯一会把
-     * "没连上：…" 提示塞进 enqueuePresentation: 的入口，而它需要一个
-     * (BOOL, NSError*) 的驱动源；PDChatService 上正好有同签名的
-     * turnStateHandler 属性。原版把这两端接起来，恢复版此前的链路是断的
-     * （service 恒 nil → 发送后无回合状态 → 对话框没有任何反应）。
-     *
-     * 判定：Inferred（两端签名一一对应，调用方唯一）。若实机出现"发送后
-     * 无提示"，先看 diag 里有没有 [chat] turn busy 行。 */
-    __weak PDChatController *weakChat = chat;
-    id chatService = [[self ai] service];
-    [chatService setTurnStateHandler:^(BOOL busy, NSError *error) {
-        [weakChat setTurnBusy:busy error:error];
-    }];
+    /* 回合状态由 ai.turnHandler 统一转发（见 start 里的绑定），这里不再重复接。 */
 
     [self.pet setBubblePositionHandler:^(CGPoint position) {        // 0x8840 块 0x9084
         PDOverlayController *s = PDOverlayShared();
