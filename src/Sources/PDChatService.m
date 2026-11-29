@@ -812,7 +812,12 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
                 recovering:(BOOL)recovering {
     // 0x29e3c：代际/busy 闸门 → dataTaskWithRequest:completionHandler: → resume
     if ([self generation] != generation) return;
-    if ([self busy]) return;
+    /* 闸门方向：二进制 0x2bed0 bl busy / 0x2bed4 cbz w0 → bail
+     * 即 **busy 为 NO 才返回**（只在忙时发请求）。
+     * 还原版写成了 `if ([self busy]) return;`（反了），而 enqueueUserText:
+     * 在调用前就把 busy 设成 YES —— 于是请求永远发不出去，
+     * 表现为「点发送有气泡、无回复、turnBusy 一直卡住」。 */
+    if (![self busy]) return;
     NSURLSession *activeSession = [self session];
     if (!activeSession) return;
 
@@ -821,18 +826,42 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
                                                                 NSError *taskError) {
         NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
             ? [(NSHTTPURLResponse *)response statusCode] : 0;
-        if (taskError || status >= 400) {
-            NSString *message = [NSString stringWithFormat:@"HTTP %ld", (long)status];
-            [self error:message code:status];
-            return;
+        id json = nil;
+        NSError *err = taskError;
+        if (data.length) {
+            json = [NSJSONSerialization JSONObjectWithData:data
+                                                   options:0
+                                                     error:NULL];
         }
-        id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-        if (![json isKindOfClass:[NSDictionary class]]) {
-            [self error:@"响应不是 JSON 对象" code:-1];
-            return;
+        if (!err && status >= 400) {
+            // 0x2c118：优先取 body 里的 error.message
+            NSString *msg = nil;
+            if ([json isKindOfClass:[NSDictionary class]]) {
+                id e = ((NSDictionary *)json)[@"error"];
+                if ([e isKindOfClass:[NSDictionary class]]) msg = e[@"message"];
+                else if ([e isKindOfClass:[NSString class]]) msg = e;
+            }
+            if (![msg isKindOfClass:[NSString class]] || msg.length == 0) {
+                msg = [NSString stringWithFormat:@"HTTP %ld", (long)status];
+            }
+            err = [self error:msg code:status];
         }
+        PDDiagLog(@"[net] status=%ld bytes=%lu err=%@", (long)status,
+                  (unsigned long)data.length, err ? [err localizedDescription] : @"none");
+
+        /* 关键：把结果交给响应处理器（0x2c364）。
+         * 还原版这里只校验了 JSON 就 finish:nil，回复正文被整段丢掉，
+         * 所以即使请求成功也不会有任何回复。 */
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self finish:nil];
+            [self handleResponse:json
+                           error:err
+                         request:request
+                        settings:settings
+                      retryBytes:retryBytes
+                      sentImages:sentImages
+                        endpoint:endpoint
+                      generation:generation
+                      recovering:recovering];
         });
     }];
     [self setTask:task];
