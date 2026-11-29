@@ -81,6 +81,11 @@ jobs:
           make clean 2>&1 | tail -5 || true
           make package FINALPACKAGE=1 DEBUG=0 2>&1 | tee build.log
 
+      - name: Build full package (original binary + hooks)
+        run: |
+          set -euo pipefail
+          FULL_BUILD=${{ github.run_number }} bash tools/build-full.sh
+
       - name: Verify deb (arch must be arm64e)
         run: |
           set -euo pipefail
