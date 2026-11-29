@@ -17,7 +17,7 @@ BASE_DEB="${BASE_DEB:-vendor/base/PetDFY_1.2.1_RootHide.deb}"
 BASE_SHA_EXPECT="7203f3cfb8fddbcd872d3e61cbd66137b4a8627ed586bea7a34516543464b98e"
 VOICE_DYLIB="${VOICE_DYLIB:-vendor/extra/VoiceEnhance.dylib}"
 VOICE_PLIST="${VOICE_PLIST:-vendor/extra/VoiceEnhance.plist}"
-PROVIDER_PLIST="${PROVIDER_PLIST:-prefs-src/Provider.plist}"
+PROVIDER_PLIST="${PROVIDER_PLIST:-prefs-src/Provider-full.plist}"
 PHOTO_DYLIB="${PDFYPhoto_DYLIB:-$(find .theos obj build -name 'PDFYPhoto.dylib' -not -path '*legacy*' 2>/dev/null | head -1 || true)}"
 PHOTO_PLIST="${PDFYPhoto_PLIST:-PDFYPhoto.plist}"
 
