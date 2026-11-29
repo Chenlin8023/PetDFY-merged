@@ -80,8 +80,40 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     });
 }
 
-/// 交给原版链路：优先 setImages: + pasteImages:（原版自有容器与归一化），
-/// 不可用时回退"写入剪贴板 + 原版 composer paste:"（原版 paste: 走 imagePasteHandler）。
+/// 归一化为原版 service 期望的条目结构：
+///   {"data": JPEG NSData, "mime": @"image/jpeg", "width": px, "height": px}
+/// 原版校验（PDChatService）：data ≤ 6 MB 且 mime ∈ {png,jpeg,gif,webp}，≤4 张/条。
+/// 相册图多为 12MP 级：先按最长边 2048 重绘（顺带 EXIF 方向正立化），JPEG 0.85。
+static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
+    if (!image) return nil;
+    CGSize size = image.size;
+    CGFloat scale = image.scale ?: 1.0;
+    CGFloat pixelWidth = size.width * scale;
+    CGFloat pixelHeight = size.height * scale;
+    if (pixelWidth <= 0 || pixelHeight <= 0) return nil;
+    UIImage *use = image;
+    CGFloat longest = MAX(pixelWidth, pixelHeight);
+    if (longest > 2048.0) {
+        CGFloat ratio = 2048.0 / longest;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(pixelWidth * ratio,
+                                                          pixelHeight * ratio), NO, 1.0);
+        [image drawInRect:CGRectMake(0.0, 0.0, pixelWidth * ratio, pixelHeight * ratio)];
+        UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (scaled) use = scaled;
+    }
+    NSData *jpeg = UIImageJPEGRepresentation(use, 0.85);
+    if (!jpeg || jpeg.length == 0 || jpeg.length > 0x600000) {
+        PDPhotoLog(@"normalize failed or oversized: %lu bytes", (unsigned long)jpeg.length);
+        return nil;
+    }
+    return @{@"data": jpeg,
+             @"mime": @"image/jpeg",
+             @"width": @(pixelWidth),
+             @"height": @(pixelHeight)};
+}
+
+/// 交给原版链路：条目按原版结构归一化后 setImages: + pasteImages:。
 - (void)deliverImages:(NSArray<UIImage *> *)images toChat:(PDChatController *)chat {
     if (images.count == 0) return;
     PDPhotoLog(@"deliver %lu images", (unsigned long)images.count);
@@ -92,18 +124,37 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
     if ([chat respondsToSelector:setImages] && [chat respondsToSelector:pasteImages]) {
         NSMutableArray *entries = [NSMutableArray array];
+        // 已有待发图片则累加（原版行为），上限 4 张
+        id existing = nil;
+        SEL getImages = NSSelectorFromString(@"images");
+        if ([chat respondsToSelector:getImages]) {
+            existing = ((id (*)(id, SEL))objc_msgSend)(chat, getImages);
+        }
+        if ([existing isKindOfClass:[NSArray class]]) {
+            [entries addObjectsFromArray:(NSArray *)existing];
+        }
         for (UIImage *image in images) {
-            [entries addObject:@{ @"image": image }];
+            if (entries.count >= 4) break;
+            NSDictionary *entry = PDPhotoNormalizeEntry(image);
+            if (entry) [entries addObject:entry];
+        }
+        if (entries.count == 0) {
+            [self alertOnChat:chat title:@"无法添加图片" message:@"图片解码失败。"];
+            return;
+        }
+        if (entries.count >= 4) {
+            [self alertOnChat:chat title:@"已达上限" message:@"每条消息最多 4 张图片，先发送已选的图片再继续添加。"];
         }
         ((void (*)(id, SEL, id))objc_msgSend)(chat, setImages, entries);
         ((void (*)(id, SEL, id))objc_msgSend)(chat, pasteImages, nil);
         if ([chat respondsToSelector:refresh]) {
             ((void (*)(id, SEL))objc_msgSend)(chat, refresh);
         }
-        PDPhotoLog(@"delivered via setImages:+pasteImages:");
+        PDPhotoLog(@"delivered %lu normalized entries", (unsigned long)entries.count);
         return;
     }
 
+    // 回退：剪贴板 + 原版 composer paste:
     UIPasteboard *pb = [UIPasteboard generalPasteboard];
     [pb setImages:images];
     PDPhotoLog(@"delivered via pasteboard fallback");
@@ -117,6 +168,23 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     }
 }
 
+#pragma mark - 提示
+
+- (void)alertOnChat:(PDChatController *)chat title:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [chat presentViewController:alert animated:YES completion:nil];
+}
+
+/// 图片开关关闭时的说明（相册功能需在「接受图片」开启下可用）。
+- (void)alertAcceptImagesRequired:(PDChatController *)chat {
+    [self alertOnChat:chat
+                title:@"需要开启「接受图片」"
+              message:@"相册选图会把图片随消息发给 AI，需先在 供应商设置 中开启「接受图片」，且模型需支持视觉输入。"];
+}
+
 @end
 
 static PDFYPickerDelegate *kPickerDelegate = nil;
@@ -124,6 +192,18 @@ static PDFYPickerDelegate *kPickerDelegate = nil;
 #pragma mark - 按钮动作
 
 static void PDFYPhotoOpenPicker(PDChatController *chat) {
+    // [Chenlin8023] 图片开关前置检查：AIAcceptImages 关闭时给说明，不静默
+    CFStringRef domain = CFSTR("com.susudear.petdfyprefs");
+    Boolean ok = false;
+    Boolean v = CFPreferencesGetAppBooleanValue(CFSTR("AIAcceptImages"), domain, &ok);
+    BOOL accept = ok ? (v ? YES : NO) : NO;
+    if (!accept) {
+        if (kPickerDelegate) {
+            [kPickerDelegate alertAcceptImagesRequired:chat];
+        }
+        PDPhotoLog(@"picker blocked: AIAcceptImages off");
+        return;
+    }
     if (@available(iOS 14.0, *)) {
         PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
         [config setFilter:[PHPickerFilter imagesFilter]];
