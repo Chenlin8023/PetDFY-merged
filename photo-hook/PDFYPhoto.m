@@ -15,6 +15,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -79,9 +80,34 @@ static void PDPhotoLog(NSString *fmt, ...) {
 
 #pragma mark - 选择器回调
 
-@interface PDFYPickerDelegate : NSObject <PHPickerViewControllerDelegate>
+@interface PDFYPickerDelegate : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, weak) PDChatController *chat;
 @end
+
+/* [Chenlin8023] 记忆工作区根：运行时沿 sharedController→ai→service→memory→root 取，
+   任一环节缺失返回 nil（原版类元数据与还原头一致，选择器全部存在）。 */
+static NSString *PDFYPhotoWorkspaceRoot(void) {
+    @try {
+        Class overlayCls = NSClassFromString(@"PDOverlayController");
+        SEL shared = NSSelectorFromString(@"sharedController");
+        if (!overlayCls || ![overlayCls respondsToSelector:shared]) return nil;
+        id overlay = ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared);
+        if (!overlay) return nil;
+        id ai = [overlay valueForKey:@"ai"];
+        id svc = [ai respondsToSelector:NSSelectorFromString(@"service")]
+                 ? ((id (*)(id, SEL))objc_msgSend)(ai, NSSelectorFromString(@"service")) : nil;
+        if (!svc) return nil;
+        id memory = [svc respondsToSelector:NSSelectorFromString(@"memory")]
+                    ? ((id (*)(id, SEL))objc_msgSend)(svc, NSSelectorFromString(@"memory")) : nil;
+        if (!memory) return nil;
+        id root = [memory respondsToSelector:NSSelectorFromString(@"root")]
+                  ? ((id (*)(id, SEL))objc_msgSend)(memory, NSSelectorFromString(@"root")) : nil;
+        if ([root isKindOfClass:[NSString class]] && [(NSString *)root length] > 0) return root;
+    } @catch (NSException *e) {
+        PDPhotoLog(@"workspace root exception: %@", e.reason);
+    }
+    return nil;
+}
 
 @implementation PDFYPickerDelegate
 
@@ -204,6 +230,61 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
     }
 }
 
+#pragma mark 文件导入（对齐 dsh-go：同名自动改名，落工作区 imports/）
+
+- (void)documentPicker:(UIDocumentPickerViewController *)picker
+didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    PDChatController *chat = self.chat;
+    if (!chat || urls.count == 0) return;
+    NSString *root = PDFYPhotoWorkspaceRoot();
+    if (!root) {
+        [self alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
+        PDPhotoLog(@"import: workspace root not found");
+        return;
+    }
+    NSString *dir = [root stringByAppendingPathComponent:@"imports"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableString *note = [NSMutableString string];
+    NSUInteger copied = 0;
+    for (NSURL *url in urls) {
+        NSString *base = [url lastPathComponent];
+        NSString *target = [dir stringByAppendingPathComponent:base];
+        NSString *stem = [base stringByDeletingPathExtension];
+        NSString *ext = [base pathExtension];
+        int n = 1;
+        while ([fm fileExistsAtPath:target]) {   // 同名自动改名（不覆盖）
+            target = [dir stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"%@-%d.%@", stem, n++, ext]];
+        }
+        NSError *e = nil;
+        if ([fm copyItemAtPath:[url path] toPath:target error:&e]) {
+            [note appendFormat:@"
+[已导入文件到工作区: imports/%@，可用 read_file 读取]",
+             [target lastPathComponent]];
+            copied++;
+        } else {
+            PDPhotoLog(@"copy failed %@: %@", base, e);
+        }
+    }
+    PDPhotoLog(@"imported %lu files into imports/", (unsigned long)copied);
+    if (!copied) return;
+    // 说明追加进输入框（用户可编辑/删除后发送，AI 用 read_file 读取）
+    SEL composerSel = NSSelectorFromString(@"composer");
+    if ([chat respondsToSelector:composerSel]) {
+        id composer = ((id (*)(id, SEL))objc_msgSend)(chat, composerSel);
+        SEL textSel = NSSelectorFromString(@"text");
+        SEL setTextSel = NSSelectorFromString(@"setText:");
+        if ([composer respondsToSelector:textSel] && [composer respondsToSelector:setTextSel]) {
+            NSString *cur = ((NSString *(*)(id, SEL))objc_msgSend)(composer, textSel) ?: @"";
+            ((void (*)(id, SEL, id))objc_msgSend)(composer, setTextSel,
+                                                  cur.length ? [cur stringByAppendingString:note] : [note copy]);
+        }
+    }
+}
+
 #pragma mark - 提示
 
 - (void)alertOnChat:(PDChatController *)chat title:(NSString *)title message:(NSString *)message {
@@ -253,6 +334,9 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
     }
 }
 
+static void PDFYPhotoOpenFiles(PDChatController *chat);
+
+/* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
 static void PDFYPhotoButtonTapped(UIButton *button) {
     id responder = [button nextResponder];
     while (responder && ![responder isKindOfClass:kChatClass]) {
@@ -262,8 +346,43 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
         PDPhotoLog(@"tap: chat controller not found");
         return;
     }
-    PDPhotoLog(@"tap: opening picker");
-    PDFYPhotoOpenPicker((PDChatController *)responder);
+    PDChatController *chat = (PDChatController *)responder;
+    PDPhotoLog(@"tap: menu");
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"添加内容"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"相册选图" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        PDFYPhotoOpenPicker(chat);
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        PDFYPhotoOpenFiles(chat);
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [chat presentViewController:sheet animated:YES completion:nil];
+}
+
+/* [Chenlin8023] 文件导入：Files 选择器（asCopy，免权限），落工作区 imports/ */
+static void PDFYPhotoOpenFiles(PDChatController *chat) {
+    NSString *root = PDFYPhotoWorkspaceRoot();
+    if (!root) {
+        if (kPickerDelegate) {
+            [kPickerDelegate alertOnChat:chat title:@"无法导入"
+                                 message:@"未找到记忆工作区。"];
+        }
+        return;
+    }
+    if (@available(iOS 14.0, *)) {
+        UIDocumentPickerViewController *picker =
+            [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:
+                 [UTType typesWithTag:@"public.data" tagClass:UTTagClassMIMEType error:nil]
+                                                                 asCopy:YES];
+        if (!kPickerDelegate) kPickerDelegate = [[PDFYPickerDelegate alloc] init];
+        kPickerDelegate.chat = chat;
+        [picker setDelegate:kPickerDelegate];
+        [chat presentViewController:picker animated:YES completion:nil];
+        PDPhotoLog(@"file picker presented");
+    }
 }
 
 #pragma mark - hook
