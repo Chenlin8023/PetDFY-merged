@@ -296,6 +296,17 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     CGFloat s = viewW * 0.46 / 255.0;
     double unit = s * [self bubbleSize];
     [self setUnit:unit];
+    /* unit 必须同时下发给每个气泡。
+     * 二进制 layoutBubbles 的调用表里有 setUnit:，还原版只写给了控制器自己，
+     * 气泡的 unit 恒为 0 → -updateOutline 早退 → outline.path 为 NULL；
+     * 而 PDSpeechBubbleView -pointInside: 依赖该路径，于是气泡整块不接收触摸
+     * （输入框点不进去、关闭按钮点不到），视觉上也只剩一块不透明底色。 */
+    if ([self.inputBubble respondsToSelector:@selector(setUnit:)]) {
+        [self.inputBubble setUnit:unit];
+    }
+    if ([self.replyBubble respondsToSelector:@selector(setUnit:)]) {
+        [self.replyBubble setUnit:unit];
+    }
 
     // 锚点：拖过确认条就用拖过的位置，否则默认屏幕下方 72%
     CGPoint anchor = [self confirmationPinned] ? [self confirmationAnchor] : [self anchorPoint];

@@ -791,8 +791,18 @@
 
     double sx = bounds.size.width / stage.width;
     double sy = bounds.size.height / stage.height;
-    return CGPointMake(bounds.origin.x + stagePoint.x * sx,
-                       bounds.origin.y + stagePoint.y * sy);
+    CGPoint local = CGPointMake(bounds.origin.x + stagePoint.x * sx,
+                                bounds.origin.y + stagePoint.y * sy);
+
+    /* 方法名是 bubbleAnchorIn**Superview**，而上面算出来的是「本视图 bounds 内」的坐标
+     * （对 70×70 的宠物视图来说只在 0..70 之间）。聊天面板覆盖全屏，它拿这个值当
+     * 屏幕坐标用，于是气泡被摆到屏幕左上角 —— 实机 build-48 日志：
+     *   showComposer: bubbles input={{7.67, 59}, …}      ← 首次打开，错位
+     *   showComposer: bubbles input={{98.6, 763.5}, …}   ← 后来才落到宠物附近
+     * 这里补上到父视图的坐标转换。 */
+    UIView *parent = self.superview;
+    if (!parent) return local;
+    return [self convertPoint:local toView:parent];
 }
 
 #pragma mark - 二进制存取器（逐条 8-16 指令，纯 ivar 读写）

@@ -1482,6 +1482,24 @@ static BOOL PDIsDeviceLocked(void) {
     PDDiag(@"showChat: opening chatController=%@", self.chatController ? @"reuse" : @"create");
     [self hideHoverButtons];
     [self ensureChat];
+
+    /* 打开前先把锚点刷新一次，并且用「宠物视图的顶边」而不是角色模型里的 low。
+     *
+     * 原因（实机 build-48 日志）：
+     *   showComposer: bubbles input={{7.67, 59}, …}      ← 首开，y 恰好等于安全区 top
+     *   showComposer: bubbles input={{98.6, 763.5}, …}   ← 后来落到宠物身上
+     * 59 是 iPhone 的安全区上沿，说明锚点算出来在宠物脚底附近，气泡被
+     * MAX(safe.top, …) 顶到了屏幕顶；而落到 763 时又正好压住 735~805 的宠物。
+     * 这里直接用宠物 frame 的顶边（同一父视图坐标系）作为气泡底边基准。 */
+    if (self.pet && [self.chatController respondsToSelector:@selector(updateAnchorPoint:)]) {
+        CGRect petFrame = self.pet.frame;
+        CGPoint fresh = CGPointMake(CGRectGetMidX(petFrame),
+                                    CGRectGetMinY(petFrame) - 6.0);
+        if (isfinite(fresh.x) && isfinite(fresh.y) && fresh.y > 0.0) {
+            [self.chatController updateAnchorPoint:fresh];
+        }
+    }
+
     [self.chatController showComposer];
 
     /* 对话框必须真的在层级里、有非零 frame、在最上层。

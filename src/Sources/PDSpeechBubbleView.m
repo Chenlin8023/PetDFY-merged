@@ -148,7 +148,11 @@
 {
     CGPathRef path = self.outline.path;
     if (path == NULL) {
-        return NO;
+        /* 没有轮廓路径时不能“整块不接收触摸”。
+         * 实机 build-48：气泡的 unit 没被赋值 → updateOutline 早退 → path 为 NULL
+         * → 输入框点不进去（表现为“键盘响应错误”）、关闭按钮点不到（“关不掉”）。
+         * 退化到按 bounds 判命中，保证 UI 永远可交互。 */
+        return CGRectContainsPoint(self.bounds, point);
     }
     return CGPathContainsPoint(path, NULL, point, NO);
 }
