@@ -41,7 +41,7 @@ PetDFY_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function \
                 -Isrc -Isrc/Core -Isrc/Sources -Isrc/Ext -Ishim -Wno-error
 PetDFY_FRAMEWORKS = Foundation UIKit Metal MetalKit MetalPerformanceShaders QuartzCore \
                     CoreGraphics ImageIO AVFoundation AVFAudio AudioToolbox Security \
-                    CoreFoundation CoreText Accelerate
+                    CoreFoundation CoreText Accelerate PhotosUI
 PetDFY_PRIVATE_FRAMEWORKS = MobileCoreServices
 # -lz：PDZipExtract 的进程内 ZIP 解压依赖 libz（iOS SDK 自带 libz.tbd）
 # -fuse-ld=lld：Darwin target 下 clang 会解析为 ld64.lld（Mach-O），

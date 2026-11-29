@@ -1242,13 +1242,14 @@ static BOOL PDIsDeviceLocked(void) {
         [[[[pet renderer] liveRig] motion] setTalkPulse:1.0];
     }];
 
-    [chat setSendHandler:^(NSString *text) {
-        NSArray *images = @[];       // 0x86c8 块 0x8e50
+    // [Chenlin8023] 原版块 0x8e50 为 void (^)(NSString *, NSArray *)：
+    // 还原版降级为单参且图片恒 @[]，导致图片到不了模型，此处恢复透传。
+    [chat setSendHandler:^(NSString *text, NSArray *images) {
         PDOverlayController *s = PDOverlayShared();
         if (s == nil) {
             return;
         }
-        [[s ai] sendText:text images:images];           // 0x8f1c（x2=text, x3=images）
+        [[s ai] sendText:text images:images ?: @[]];    // 0x8f1c（x2=text, x3=images）
     }];
 
     [chat setAnswerHandler:^(NSString *answer) {

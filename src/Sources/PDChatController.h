@@ -21,7 +21,7 @@
     BOOL _dictationScrollPending;
     void (^_keyboardFocusHandler)(BOOL);
     void (^_talkHandler)(NSString *, BOOL);
-    void (^_sendHandler)(NSString *);
+    void (^_sendHandler)(NSString *, NSArray *);
     void (^_answerHandler)(NSString *);
     void (^_confirmationShownHandler)(NSString *);
     void (^_actionsHandler)(NSArray *);
@@ -46,6 +46,7 @@
     CAShapeLayer * _inputOutline;
     PDComposerTextView * _composer;
     UIButton * _sendButton;
+    UIButton * _photoButton;    /* [Chenlin8023] 相册选图按钮 */
     UIButton * _closeButton;
     UIScrollView * _replyScroll;
     UILabel * _replyLabel;
@@ -94,6 +95,7 @@
 @property (nonatomic, strong) UIView * inputFrame;
 @property (nonatomic, strong) CAShapeLayer * inputOutline;
 @property (nonatomic, strong) UIButton * sendButton;
+@property (nonatomic, strong) UIButton * photoButton;
 @property (nonatomic, strong) UIButton * closeButton;
 @property (nonatomic, strong) UIScrollView * replyScroll;
 @property (nonatomic, strong) UILabel * replyLabel;
@@ -127,7 +129,9 @@
 @property (nonatomic) BOOL dictationScrollPending;
 @property (nonatomic, copy) void (^keyboardFocusHandler)(BOOL);
 @property (nonatomic, copy) void (^talkHandler)(NSString *, BOOL);
-@property (nonatomic, copy) void (^sendHandler)(NSString *);
+/* [Chenlin8023 补齐] 原版签名 void (^)(NSString *, NSArray *)：
+   文本 + 图片（JPEG NSData 数组），还原版降级为只传文本，此处恢复二元组。 */
+@property (nonatomic, copy) void (^sendHandler)(NSString *, NSArray *);
 @property (nonatomic, copy) void (^answerHandler)(NSString *);
 @property (nonatomic, copy) void (^confirmationShownHandler)(NSString *);
 @property (nonatomic, copy) void (^actionsHandler)(NSArray *);
@@ -206,8 +210,8 @@
 - (void)setKeyboardFocusHandler:(void (^)(BOOL))arg1;
 - (void (^)(NSString *, BOOL))talkHandler;
 - (void)setTalkHandler:(void (^)(NSString *, BOOL))arg1;
-- (void (^)(NSString *))sendHandler;
-- (void)setSendHandler:(void (^)(NSString *))arg1;
+- (void (^)(NSString *, NSArray *))sendHandler;
+- (void)setSendHandler:(void (^)(NSString *, NSArray *))arg1;
 - (void (^)(NSString *))answerHandler;
 - (void)setAnswerHandler:(void (^)(NSString *))arg1;
 - (void (^)(NSString *))confirmationShownHandler;

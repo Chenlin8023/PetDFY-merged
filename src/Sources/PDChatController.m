@@ -39,6 +39,7 @@
 #import "PDComposerTextView.h"
 #import "PDSoundPlayer.h"
 #import <UIKit/UIKit.h>
+#import <PhotosUI/PhotosUI.h>
 #import <QuartzCore/QuartzCore.h>
 
 
@@ -58,6 +59,10 @@
 @property (nonatomic, copy) NSString *lastError;
 - (NSString *)lastText;
 - (void)enqueueUserText:(NSString *)text images:(NSArray *)images;
+@end
+
+/* [Chenlin8023] 相册选图：PHPicker 无需相册权限（进程外选择器）。 */
+@interface PDChatController () <PHPickerViewControllerDelegate>
 @end
 
 @implementation PDChatController
@@ -156,6 +161,12 @@
 
     self.sendButton = [self button:PDLocalizedString(@"发送") action:@selector(send)];
     [self.inputFrame addSubview:self.sendButton];
+
+    // [Chenlin8023] 相册选图按钮：走 PHPicker，不触发设备操控的屏幕截图；
+    // 随消息发出，与粘贴共用图片通道（2048 上限 / JPEG 0.85 / 单条 4 张）。
+    self.photoButton = [self button:@"📷" action:@selector(pickPhoto:)];
+    [self.photoButton setAccessibilityLabel:PDLocalizedString(@"从相册选择图片")];
+    [self.inputFrame addSubview:self.photoButton];
 
     self.closeButton = [self button:@"×" action:@selector(hideComposer)];
     [self.closeButton setAccessibilityLabel:PDLocalizedString(@"关闭输入框")];
@@ -363,8 +374,9 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
 
                 // own 的条目自带输入框
                 if ([[[self current] objectForKeyedSubscript:@"own"] boolValue]) {
-                    double composerH = [self layoutComposer:labelW unit:unit];
+                    double composerH = [self layoutComposer:(labelW - [self inputChromeWidthUnit:unit]) unit:unit];
                     [[self inputFrame] setFrame:CGRectMake(0, contentH + 8 * unit, labelW, composerH)];
+                    [self layoutInputChildrenUnit:unit];
                     contentH += composerH + 8 * unit;
                 }
 
@@ -392,7 +404,7 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     } else {
         /* ---- 输入气泡 ---- */
         CGFloat composerW = maxBubbleW - 46 * unit;
-        double composerH = [self layoutComposer:composerW unit:unit];
+        double composerH = [self layoutComposer:(composerW - [self inputChromeWidthUnit:unit]) unit:unit];
 
         // 图片按钮一行排开，单边最大 42u，按剩余宽均分
         NSArray *images = [self imageButtons];
@@ -422,6 +434,7 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
 
         [[self inputFrame] setFrame:CGRectMake(16 * unit, 12.5 * unit + trayH,
                                                composerW, composerH)];
+        [self layoutInputChildrenUnit:unit];
         [[self closeButton] setFrame:CGRectMake(maxBubbleW - 30 * unit, 5 * unit,
                                                 24 * unit, 24 * unit)];
     }
@@ -514,6 +527,38 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     return height;
 }
 
+/// [Chenlin8023] 输入行预留宽度：相册按钮（开启"接受图片"时）+ 发送按钮。
+/// 供 layoutComposer 按纯文本宽度量高。
+- (CGFloat)inputChromeWidthUnit:(double)unit {
+    BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
+    return (accept ? 26.0 * unit : 0) + 44.0 * unit;
+}
+
+/// [Chenlin8023] 输入行子视图布局：相册按钮贴左、发送贴右、composer 居中。
+/// 还原缺口补齐：原版 0x1ac54 段有 composer.setFrame:，还原版从未设置
+/// composer / sendButton 的 frame，此处统一处理；相册按钮与发送共用该行。
+- (void)layoutInputChildrenUnit:(double)unit {
+    UIView *frame = [self inputFrame];
+    UIButton *photo = [self photoButton];
+    if (!frame || !photo) return;
+    CGRect fb = [frame bounds];
+    CGFloat w = fb.size.width, h = fb.size.height;
+    if (w <= 0 || h <= 0) return;
+
+    BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
+    CGFloat photoW = accept ? 26.0 * unit : 0;
+    CGFloat sendW = 44.0 * unit;
+    CGFloat textW = w - photoW - sendW;
+    if (textW < 60.0 * unit) {          // 极窄时藏相册按钮，保住输入区
+        photoW = 0;
+        textW = w - sendW;
+    }
+    [photo setHidden:(photoW <= 0)];
+    [photo setFrame:CGRectMake(0, 0, photoW, h)];
+    [[self composer] setFrame:CGRectMake(photoW, 0, textW, h)];
+    [[self sendButton] setFrame:CGRectMake(w - sendW, 0, sendW, h)];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     _card.frame = self.view.bounds;
@@ -569,6 +614,9 @@ static inline double PDClampD(double v, double lo, double hi) {
     (void)[[self answer] length];
     [self scheduleDismiss];
     if ([self isViewLoaded]) [[self view] setNeedsLayout];
+
+    // [Chenlin8023] 相册选图按钮跟随"接受图片"开关
+    [[self photoButton] setHidden:![PDAIPreference(@"AIAcceptImages", @YES) boolValue]];
 
     [self updateColors];
 }
@@ -635,8 +683,14 @@ static inline double PDClampD(double v, double lo, double hi) {
 
     [self enqueueUserText:payload images:images];
 
-    if (self.sendHandler) self.sendHandler(payload);
+    // [Chenlin8023] 原版二元签名：文本 + 图片（JPEG NSData）一起交给上层，
+    // 经 PDAIPetRuntime sendText:images: 落入 PDChatService 请求链。
+    if (self.sendHandler) self.sendHandler(payload, images);
     [self advanceQueue];
+
+    // 发送完成：清空待发图片容器与托盘
+    [[self composer] clearImages];
+    [self syncImageTray];
 }
 
 /// 263→追加：接收 AI 回复。
@@ -1620,10 +1674,13 @@ static inline double PDClampD(double v, double lo, double hi) {
 }
 
 // 0x22265, 168 指令
+// [Chenlin8023] composer 现在是图片数据源，托盘删除要同步到 composer 容器；
+// 原实现只删托盘条目，下次 syncImageTray 会"复活"已删图片。
 - (void)removeImage:(UIButton *)button {
     NSUInteger idx = [button tag];
     if (idx < [[self images] count]) {
         [[self images] removeObjectAtIndex:idx];
+        [[self composer] removeImageDataAtIndex:idx];
         [self refreshImages];
     }
 }
@@ -1799,7 +1856,7 @@ static inline double PDClampD(double v, double lo, double hi) {
         [button setContentVerticalAlignment:UIControlContentVerticalAlignmentBottom];
         [button setAccessibilityLabel:[NSString stringWithFormat:@"第 %lu 张图片", (unsigned long)(index + 1)]];
         [button addTarget:self
-                   action:@selector(imageTapped:)
+                   action:@selector(removeImage:)
          forControlEvents:UIControlEventTouchUpInside];
 
         [[self imageTray] addSubview:button];
@@ -1811,76 +1868,110 @@ static inline double PDClampD(double v, double lo, double hi) {
 }
 
 
-/// 粘贴板图片入队：把 images 里的图打包成一次 presentation 的 kind=images。
-/// Observed：preparingImages 门、images.count、inputBubble.isHidden、
-///           字典四键（kind / images / resumeComposer / …）→ enqueuePresentation:、
-///           随后逐图取 size/scale/CGImage/imageOrientation 做尺寸归一到上限。
-/// Inferred：单图上限 2048px、JPEG 质量 0.85（常量未逐位还原）。
+/// [Chenlin8023] 发送前图片归一化：最长边 2048 上限、JPEG 0.85（原版常量）。
+static NSData *PDNormalizeImageForSend(UIImage *image) {
+    if (!image) return nil;
+    CGSize size = image.size;
+    CGFloat scale = image.scale;
+    CGFloat pixelWidth = size.width * scale;
+    CGFloat pixelHeight = size.height * scale;
+    if (pixelWidth <= 0 || pixelHeight <= 0) return nil;
+    CGFloat longest = MAX(pixelWidth, pixelHeight);
+    UIImage *use = image;
+    if (longest > 2048.0) {
+        CGFloat ratio = 2048.0 / longest;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(pixelWidth * ratio,
+                                                          pixelHeight * ratio), NO, 1.0);
+        [image drawInRect:CGRectMake(0.0, 0.0, pixelWidth * ratio, pixelHeight * ratio)];
+        UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (scaled) use = scaled;
+    }
+    return UIImageJPEGRepresentation(use, 0.85);
+}
+
+/// [Chenlin8023] 粘贴/选图共用入口：归一化 → composer 容器 → 托盘刷新。
+/// 还原缺口说明：原版把挂载图片经 sendHandler(文本, 图片) 随消息发给模型；
+/// 还原版 pasteImages 只读空数组、图片从未入列，此处按原语义接通
+/// （composer 容器见 PDComposerTextView，模型侧见 PDAIMessagesFromHistory）。
 - (void)pasteImages:(id)sender {
-    (void)sender;
     if ([self preparingImages]) {
         return;
     }
-    if ([[self images] count] == 0) {
-        return;
-    }
-
-    BOOL bubbleWasHidden = [[self inputBubble] isHidden];
+    NSArray *images = [sender isKindOfClass:[NSArray class]] ? (NSArray *)sender : @[];
     [self setPreparingImages:YES];
-    [[self sendButton] setEnabled:NO];
-
-    [self resignFirstResponder];
-    if (!bubbleWasHidden) {
-        [[self inputBubble] setHidden:YES];
+    for (UIImage *image in images) {
+        if (![image isKindOfClass:[UIImage class]]) continue;
+        NSData *data = PDNormalizeImageForSend(image);
+        if (data) [[self composer] appendImageData:data];
     }
-
-    NSDictionary *payload = @{
-        @"kind": @"images",
-        @"images": [[self images] copy] ?: @[],
-        @"resumeComposer": @(bubbleWasHidden),
-        @"silent": @[],
-    };
-    [self enqueuePresentation:payload];
-
-    // 归一化：超限的图按最长边缩到 2048，统一转 JPEG 数据回写
-    NSUInteger index = 0;
-    for (id entry in [self images]) {
-        UIImage *image = [entry objectForKeyedSubscript:@"image"];
-        if (!image) {
-            index++;
-            continue;
-        }
-        CGSize size = image.size;
-        double scale = image.scale;
-        double pixelWidth = size.width * scale;
-        double pixelHeight = size.height * scale;
-        double longest = MAX(pixelWidth, pixelHeight);
-        if (longest > 2048.0) {
-            double ratio = 2048.0 / longest;
-            UIGraphicsBeginImageContextWithOptions(CGSizeMake(pixelWidth * ratio,
-                                                              pixelHeight * ratio), NO, 1.0);
-            [image drawInRect:CGRectMake(0.0, 0.0, pixelWidth * ratio, pixelHeight * ratio)];
-            UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
-            UIGraphicsEndImageContext();
-            if (scaled) {
-                image = scaled;
-            }
-        }
-        NSData *jpeg = UIImageJPEGRepresentation(image, 0.85);
-        if (jpeg) {
-            NSMutableDictionary *mutable = [entry mutableCopy];
-            [mutable setObject:jpeg forKeyedSubscript:@"data"];
-            [[self images] setObject:mutable atIndexedSubscript:index];
-        }
-        index++;
-    }
-
+    [self syncImageTray];
     [self setPreparingImages:NO];
-    [[self sendButton] setEnabled:YES];
+}
 
-    // 粘贴的图片统一重编码成 PNG 再入列（离屏 renderer，避免原图过大）
-    BOOL enabled = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
-    if (!enabled) return;
+/// [Chenlin8023] 托盘与 composer 容器对齐：由 composer.images 重建条目并刷新。
+- (void)syncImageTray {
+    NSMutableArray *entries = [NSMutableArray array];
+    for (NSData *data in [[self composer] images]) {
+        UIImage *img = [UIImage imageWithData:data];
+        if (!img) continue;
+        [entries addObject:@{ @"image": img, @"data": data }];
+    }
+    [self setImages:entries];
+    [self refreshImages];
+}
+
+#pragma mark - [Chenlin8023] 相册选图
+
+/// 从相册选图（PHPicker，进程外选择器，不申请相册权限、不读屏幕）。
+/// 与设备操控的截图工具完全无关：只是把图片挂进待发送容器随消息发出。
+- (void)pickPhoto:(UIButton *)button {
+    (void)button;
+    if (![PDAIPreference(@"AIAcceptImages", @YES) boolValue]) return;
+    if (@available(iOS 14.0, *)) {
+        NSUInteger remaining = 4 - [[[self composer] images] count];
+        if (remaining == 0) return;
+        PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
+        [config setFilter:[PHPickerFilter imagesFilter]];
+        [config setSelectionLimit:(NSInteger)remaining];
+        PHPickerViewController *picker = [[PHPickerViewController alloc] initWithConfiguration:config];
+        [picker setDelegate:self];
+        [self presentViewController:picker animated:YES completion:nil];
+    }
+}
+
+- (void)picker:(PHPickerViewController *)picker
+didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (results.count == 0) return;
+
+    dispatch_group_t group = dispatch_group_create();
+    NSMutableArray<UIImage *> *loaded = [NSMutableArray array];
+    for (PHPickerResult *result in results) {
+        NSItemProvider *provider = [result itemProvider];
+        if (![provider canLoadObjectOfClass:[UIImage class]]) continue;
+        dispatch_group_enter(group);
+        [provider loadObjectOfClass:[UIImage class]
+                  completionHandler:^(__kindof id<NSItemProviderReading> object, NSError *error) {
+            (void)error;
+            if ([object isKindOfClass:[UIImage class]]) {
+                [loaded addObject:object];
+            }
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        [self attachPickedImages:loaded];
+    });
+}
+
+- (void)attachPickedImages:(NSArray<UIImage *> *)images {
+    if (images.count == 0) return;
+    for (UIImage *image in images) {
+        NSData *data = PDNormalizeImageForSend(image);
+        if (data) [[self composer] appendImageData:data];
+    }
+    [self syncImageTray];
 }
 
 
@@ -2252,7 +2343,8 @@ static inline double PDClampD(double v, double lo, double hi) {
 #pragma mark - 二进制存取器（逐条 8-16 指令，纯 ivar 读写）
 - (void)setKeyboardFocusHandler:(void (^)(BOOL))v { _keyboardFocusHandler = [v copy]; }
 - (void)setTalkHandler:(void (^)(NSString *, BOOL))v { _talkHandler = [v copy]; }
-- (void)setSendHandler:(void (^)(NSString *))v { _sendHandler = [v copy]; }
+- (void)setSendHandler:(void (^)(NSString *, NSArray *))v { _sendHandler = [v copy]; }
+- (void (^)(NSString *, NSArray *))sendHandler { return _sendHandler; }
 - (void)setAnswerHandler:(void (^)(NSString *))v { _answerHandler = [v copy]; }
 - (void)setConfirmationShownHandler:(void (^)(NSString *))v { _confirmationShownHandler = [v copy]; }
 - (void)setActionsHandler:(void (^)(NSArray *))v { _actionsHandler = [v copy]; }

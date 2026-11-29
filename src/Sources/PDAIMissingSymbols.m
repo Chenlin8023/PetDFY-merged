@@ -60,6 +60,24 @@ static NSString *PDAIResolveEndpoint(void) {
     return [url stringByAppendingString:@"/chat/completions"];
 }
 
+// [Chenlin8023] 历史 user 事件里的 images（JPEG NSData 数组）转成
+// Chat Completions 的图文混排 content parts（data URI）。
+// 原版请求组装在此处携带图片；还原版忽略 images 导致图片永远到不了模型。
+static NSArray *PDAIImageContentParts(NSString *text, NSArray *images) {
+    NSMutableArray *parts = [NSMutableArray array];
+    if ([text isKindOfClass:[NSString class]] && text.length) {
+        [parts addObject:@{ @"type": @"text", @"text": text }];
+    }
+    for (NSData *data in images) {
+        if (![data isKindOfClass:[NSData class]] || data.length == 0) continue;
+        NSString *uri = [NSString stringWithFormat:@"data:image/jpeg;base64,%@",
+                         [data base64EncodedStringWithOptions:0]];
+        [parts addObject:@{ @"type": @"image_url",
+                            @"image_url": @{ @"url": uri } }];
+    }
+    return parts.count ? [parts copy] : nil;
+}
+
 static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
     NSMutableArray *messages = [NSMutableArray array];
     if ([history isKindOfClass:[NSArray class]]) {
@@ -69,6 +87,17 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
             if (!role.length) role = @"user";
             id content = ((NSDictionary *)item)[@"content"];
             if (!content) content = ((NSDictionary *)item)[@"text"];
+
+            id images = ((NSDictionary *)item)[@"images"];
+            BOOL hasImages = [images isKindOfClass:[NSArray class]] && [(NSArray *)images count] > 0;
+            if (hasImages && [role isEqualToString:@"user"]) {
+                NSString *text = [content isKindOfClass:[NSString class]] ? content : @"";
+                NSArray *parts = PDAIImageContentParts(text, images);
+                if (parts) {
+                    [messages addObject:@{ @"role": role, @"content": parts }];
+                    continue;
+                }
+            }
             if (!content) continue;
             [messages addObject:@{ @"role": role, @"content": content }];
         }

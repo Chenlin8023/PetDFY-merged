@@ -16,6 +16,12 @@
 
 #pragma mark - PDComposerTextView
 
+// [Chenlin8023 补齐] 待发送图片容器 ivar（原版 send 从 composer.images 取图）
+@interface PDComposerTextView () {
+    NSMutableArray * _pendingImages;
+}
+@end
+
 @implementation PDComposerTextView
 
 /// 86 条指令。初始化输入框。
@@ -110,5 +116,32 @@
 #pragma mark - 二进制存取器（逐条 8-16 指令，纯 ivar 读写）
 - (double)unit { return _unit; }
 - (BOOL)multiline { return _multiline; }
+
+#pragma mark - [Chenlin8023 补齐] 待发送图片容器
+// 原版 send 读 composer.images（JPEG NSData 数组），还原版缺失导致图片
+// 永远到不了模型。这里只做容器：归一化（2048 上限 / JPEG 0.85）由
+// PDChatController 统一处理，粘贴与相册选图共用同一入口。
+
+// ivar 补充：NSMutableArray<NSData *> * _pendingImages;（声明见 .h 下方扩展）
+- (NSArray *)images {
+    if (!_pendingImages) _pendingImages = [NSMutableArray new];
+    return [_pendingImages copy];
+}
+
+- (void)appendImageData:(NSData *)data {
+    if (![data isKindOfClass:[NSData class]] || data.length == 0) return;
+    if (!_pendingImages) _pendingImages = [NSMutableArray new];
+    if ([_pendingImages count] >= 4) return;            // 供应商设置：每条消息最多 4 张
+    [_pendingImages addObject:data];
+}
+
+- (void)removeImageDataAtIndex:(NSUInteger)index {
+    if (!_pendingImages || index >= [_pendingImages count]) return;
+    [_pendingImages removeObjectAtIndex:index];
+}
+
+- (void)clearImages {
+    _pendingImages = nil;
+}
 
 @end

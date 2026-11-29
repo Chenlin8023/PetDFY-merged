@@ -84,6 +84,15 @@ else
     echo "  WARN prefs-src/Root.plist 缺失，设置页仍是 4 套"
 fi
 
+# [Chenlin8023] Provider.plist 覆盖：高级协议等项补充使用说明（footerText）。
+# 缺文件时保持 vendor 原样，不影响出包。
+if [ -f prefs-src/Provider.plist ]; then
+    cp -f prefs-src/Provider.plist "$PREFS_BUNDLE/Provider.plist"
+    echo "  Provider.plist -> 带使用说明（footerText）"
+else
+    echo "  WARN prefs-src/Provider.plist 缺失，设置页沿用 vendor 版"
+fi
+
 echo "== 4. 放语音 helper =="
 if [ -f "$VOICE_BIN" ]; then
     VOICE_DIR="layout/Library/Application Support/PetDFY"
