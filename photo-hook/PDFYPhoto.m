@@ -261,9 +261,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         }
         NSError *e = nil;
         if ([fm copyItemAtPath:[url path] toPath:target error:&e]) {
-            [note appendFormat:@"
-[已导入文件到工作区: imports/%@，可用 read_file 读取]",
-             [target lastPathComponent]];
+            [note appendFormat:@"%@[已导入文件到工作区: imports/%@，可用 read_file 读取]",
+             note.length ? @"\n" : @"", [target lastPathComponent]];
             copied++;
         } else {
             PDPhotoLog(@"copy failed %@: %@", base, e);
@@ -375,7 +374,7 @@ static void PDFYPhotoOpenFiles(PDChatController *chat) {
     if (@available(iOS 14.0, *)) {
         UIDocumentPickerViewController *picker =
             [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:
-                 [UTType typesWithTag:@"public.data" tagClass:UTTagClassMIMEType error:nil]
+                 [UTType typeWithIdentifier:@"public.data"]
                                                                  asCopy:YES];
         if (!kPickerDelegate) kPickerDelegate = [[PDFYPickerDelegate alloc] init];
         kPickerDelegate.chat = chat;
