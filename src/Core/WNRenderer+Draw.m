@@ -460,11 +460,13 @@ static void PDDrawDiag(NSString *fmt, ...) {
             sPDSurfaceLogged = YES;
             id<MTLTexture> faceTex = [[self liveTextures] objectForKey:@"__face"];
             id<MTLTexture> bgTex   = [[self liveTextures] objectForKey:@"__background"];
+            id qpRaw = [self quadPositions];                 // 声明为 id，先判类型再取 count
+            NSUInteger qpCount = [qpRaw isKindOfClass:[NSArray class]] ? [(NSArray *)qpRaw count] : 0;
             PDInitLog(@"[surface] liveTextures=%lu face=%@ background=%@ quadPositions=%lu",
                       (unsigned long)[[self liveTextures] count],
                       faceTex ? @"ok" : @"nil",
                       bgTex ? @"ok" : @"nil",
-                      (unsigned long)[[self quadPositions] count]);
+                      (unsigned long)qpCount);
         }
     }
 
