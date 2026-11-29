@@ -73,6 +73,7 @@
 @end
 
 #import "WNLiveRig.h"
+#import "PDBoot.h"        /* PDInitLog：[face] 一次性探针 */
 #import <UIKit/UIKit.h>
 #import <math.h>
 
