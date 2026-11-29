@@ -262,9 +262,9 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
         }
         NSError *e = nil;
         if ([fm copyItemAtPath:[url path] toPath:target error:&e]) {
+            NSString *sep = [NSString stringWithFormat:@"%c", 10];   /* LF，避免转义层问题 */
             [note appendFormat:@"%@[已导入文件到工作区: imports/%@，可用 read_file 读取]",
-             note.length ? @"
-" : @"", [target lastPathComponent]];
+             note.length ? sep : @"", [target lastPathComponent]];
             copied++;
             PDPhotoLog(@"imported: %@", [target lastPathComponent]);
         } else {
