@@ -15,7 +15,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -80,7 +79,7 @@ static void PDPhotoLog(NSString *fmt, ...) {
 
 #pragma mark - 选择器回调
 
-@interface PDFYPickerDelegate : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
+@interface PDFYPickerDelegate : NSObject <PHPickerViewControllerDelegate>
 @property (nonatomic, weak) PDChatController *chat;
 @end
 
@@ -232,15 +231,17 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
 
 #pragma mark 文件导入（对齐 dsh-go：同名自动改名，落工作区 imports/）
 
-- (void)documentPicker:(UIDocumentPickerViewController *)picker
-didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    [picker dismissViewControllerAnimated:YES completion:nil];
-    PDChatController *chat = self.chat;
-    if (!chat || urls.count == 0) return;
+- (void)deliverFileURLs:(NSArray<NSURL *> *)urls toChat:(PDChatController *)chat {
+    if (!chat || urls.count == 0) {
+        if (chat) {
+            [self alertOnChat:chat title:@"剪贴板里没有文件"
+                     message:@"先在「文件」App 长按文件点「拷贝」，再回到这里选导入。"];
+        }
+        return;
+    }
     NSString *root = PDFYPhotoWorkspaceRoot();
     if (!root) {
         [self alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
-        PDPhotoLog(@"import: workspace root not found");
         return;
     }
     NSString *dir = [root stringByAppendingPathComponent:@"imports"];
@@ -262,8 +263,10 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         NSError *e = nil;
         if ([fm copyItemAtPath:[url path] toPath:target error:&e]) {
             [note appendFormat:@"%@[已导入文件到工作区: imports/%@，可用 read_file 读取]",
-             note.length ? @"\n" : @"", [target lastPathComponent]];
+             note.length ? @"
+" : @"", [target lastPathComponent]];
             copied++;
+            PDPhotoLog(@"imported: %@", [target lastPathComponent]);
         } else {
             PDPhotoLog(@"copy failed %@: %@", base, e);
         }
@@ -278,8 +281,8 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
         SEL setTextSel = NSSelectorFromString(@"setText:");
         if ([composer respondsToSelector:textSel] && [composer respondsToSelector:setTextSel]) {
             NSString *cur = ((NSString *(*)(id, SEL))objc_msgSend)(composer, textSel) ?: @"";
-            ((void (*)(id, SEL, id))objc_msgSend)(composer, setTextSel,
-                                                  cur.length ? [cur stringByAppendingString:note] : [note copy]);
+            NSString *joined = cur.length ? [cur stringByAppendingString:note] : [note copy];
+            ((void (*)(id, SEL, id))objc_msgSend)(composer, setTextSel, joined);
         }
     }
 }
@@ -333,10 +336,10 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
     }
 }
 
-static void PDFYPhotoOpenFiles(PDChatController *chat);
 
 /* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
 static void PDFYPhotoButtonTapped(UIButton *button) {
+    @try {
     id responder = [button nextResponder];
     while (responder && ![responder isKindOfClass:kChatClass]) {
         responder = [responder nextResponder];
@@ -354,34 +357,63 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"相册选图" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         PDFYPhotoOpenPicker(chat);
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        PDFYPhotoOpenFiles(chat);
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        PDFYPhotoImportFilesFromPasteboard(chat);
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [chat presentViewController:sheet animated:YES completion:nil];
+    } @catch (NSException *e) {
+        PDPhotoLog(@"menu exception: %@", e.reason);
+    }
 }
 
-/* [Chenlin8023] 文件导入：Files 选择器（asCopy，免权限），落工作区 imports/ */
-static void PDFYPhotoOpenFiles(PDChatController *chat) {
+/* [Chenlin8023] 文件导入：从剪贴板取 public.file-url（「文件」App 里对文件点「拷贝」）。
+   不用 UIDocumentPickerViewController —— 它是远程视图控制器，SpringBoard 进程内
+   initForOpeningContentTypes 会 forwarding 进不可用方法直接 safe mode（实测 .ips 确证）。 */
+static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat) {
     NSString *root = PDFYPhotoWorkspaceRoot();
     if (!root) {
         if (kPickerDelegate) {
-            [kPickerDelegate alertOnChat:chat title:@"无法导入"
-                                 message:@"未找到记忆工作区。"];
+            [kPickerDelegate alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
         }
         return;
     }
-    if (@available(iOS 14.0, *)) {
-        UIDocumentPickerViewController *picker =
-            [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:
-                 [UTType typeWithIdentifier:@"public.data"]
-                                                                 asCopy:YES];
-        if (!kPickerDelegate) kPickerDelegate = [[PDFYPickerDelegate alloc] init];
-        kPickerDelegate.chat = chat;
-        [picker setDelegate:kPickerDelegate];
-        [chat presentViewController:picker animated:YES completion:nil];
-        PDPhotoLog(@"file picker presented");
+    UIPasteboard *pb = [UIPasteboard generalPasteboard];
+    NSMutableArray<NSItemProvider *> *providers = [NSMutableArray array];
+    for (NSItemProvider *provider in pb.itemProviders) {
+        if ([provider hasItemConformingToTypeIdentifier:@"public.file-url"]) {
+            [providers addObject:provider];
+        }
     }
+    if (providers.count == 0) {
+        [kPickerDelegate alertOnChat:chat title:@"剪贴板里没有文件"
+                             message:@"先在「文件」App 长按文件点「拷贝」，再回到这里选导入。"];
+        PDPhotoLog(@"pasteboard import: no file-url items");
+        return;
+    }
+    dispatch_group_t group = dispatch_group_create();
+    NSMutableArray<NSURL *> *fileURLs = [NSMutableArray array];
+    for (NSItemProvider *provider in providers) {
+        dispatch_group_enter(group);
+        [provider loadItemForTypeIdentifier:@"public.file-url" options:nil
+                          completionHandler:^(id item, NSError *error) {
+            (void)error;
+            NSURL *url = nil;
+            if ([item isKindOfClass:[NSURL class]]) {
+                url = item;
+            } else if ([item isKindOfClass:[NSData class]]) {
+                url = [NSURL URLWithDataRepresentation:item relativeToURL:nil];
+            }
+            if (url.isFileURL
+                && [[NSFileManager defaultManager] fileExistsAtPath:[url path]]) {
+                [fileURLs addObject:url];
+            }
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        [kPickerDelegate deliverFileURLs:fileURLs toChat:chat];
+    });
 }
 
 #pragma mark - hook
