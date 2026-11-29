@@ -448,15 +448,72 @@ static void PDDrawDiag(NSString *fmt, ...) {
 
     id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
 
+    /* 表面层归因探针（一次性）：
+     * 三处 paintSurface: 目前被 `if (0 && …)` 关掉，所以 liveTextures[@"__face"]
+     * 永远不存在。这里把「脸部贴图到底有没有」钉进 diag，用来区分
+     *   · 黑方块 = 未贴图四边形（贴图为 nil 却仍提交）
+     *   · 黑方块 = 气泡视图（贴图与它无关）
+     */
+    {
+        static BOOL sPDSurfaceLogged = NO;
+        if (!sPDSurfaceLogged) {
+            sPDSurfaceLogged = YES;
+            id<MTLTexture> faceTex = [[self liveTextures] objectForKey:@"__face"];
+            id<MTLTexture> bgTex   = [[self liveTextures] objectForKey:@"__background"];
+            PDInitLog(@"[surface] liveTextures=%lu face=%@ background=%@ quadPositions=%lu",
+                      (unsigned long)[[self liveTextures] count],
+                      faceTex ? @"ok" : @"nil",
+                      bgTex ? @"ok" : @"nil",
+                      (unsigned long)[[self quadPositions] count]);
+        }
+    }
+
+    /* 三层表面按二进制恢复绘制。
+     *
+     * 依据：-preparedLiveClipForCommand:slot: 的还原注释本身就写明了三次调用
+     *   0x5aab4 paintSurface:@"__face"
+     *   0x5b164 paintSurface:@"__background"
+     *   0x5ac50 paintSurface:@"__foreground"
+     * 而源码里这三处都被 `if (0 && …)` 关掉，于是 liveTextures 里永远没有
+     * __face —— 表情层不可能出现。这三层走的是 CoreGraphics + 位图上传
+     * （paintSurface: → CGBitmapContext → replaceRegion → generateMipmaps），
+     * 不经过 Metal 渲染管线，因此没有下面第 9 步那种 sampleCount 校验问题。
+     * 调用点已用 @try 兜住，异常只落日志。
+     *
+     * 注意：第 9 步「剪影 + 辉光」的 `if (0 && …)` 是**故意保留**的，
+     * 原因是 silhouette 管线 rasterSampleCount=4 而离屏纹理 sampleCount=1，
+     * Metal 校验会抛 NSException → drawable 泄漏 → 主线程卡死。
+     * 那一处需要把两边 sampleCount 对齐才能开，不能简单去掉 0 &&。
+     */
+
+    /* 三层表面：默认**关闭**（等价于还原版旧行为），可用标记文件打开。
+     *
+     * 为什么做开关：这三层一开，脸上/落影/前景就会真的被画并上传，
+     * 而当前素材缺 feat 数据、落影层的 `shadowBoundsForRig:` 又刚被我
+     * 改成真实并集，两者的视觉结果没法在无设备的情况下预判。
+     * 与其盲开，不如留一个不需要重编就能验证的开关：
+     *
+     *     Filza 建 /var/mobile/Media/petdfy-surfaces-on → 重启桌面 → 生效
+     *     删掉该文件 → 重启桌面 → 回到旧行为
+     */
+    static BOOL sPDSurfacesEnabled = NO;
+    static dispatch_once_t sPDSurfacesOnce;
+    dispatch_once(&sPDSurfacesOnce, ^{
+        sPDSurfacesEnabled = [[NSFileManager defaultManager]
+                              fileExistsAtPath:@"/var/mobile/Media/petdfy-surfaces-on"];
+        PDInitLog(@"[surface] 三层表面绘制=%@（开关文件 /var/mobile/Media/petdfy-surfaces-on）",
+                  sPDSurfacesEnabled ? @"ON" : @"OFF(默认)");
+    });
+
     // 1) 面部层（整张 live 区域）
     CGRect faceRect = [self liveFigureBounds];
-    if (0 && !CGRectIsNull(faceRect) && !CGRectIsEmpty(faceRect)) {
+    if (sPDSurfacesEnabled && !CGRectIsNull(faceRect) && !CGRectIsEmpty(faceRect)) {
         [self paintSurface:@"__face" slot:(unsigned long long)slot rect:faceRect blit:blit];
     }
 
     // 2) 阴影层
     CGRect shadowRect = [_painter shadowBoundsForRig:_liveRig];
-    if (0 && !CGRectIsNull(shadowRect) && !CGRectIsEmpty(shadowRect)) {
+    if (sPDSurfacesEnabled && !CGRectIsNull(shadowRect) && !CGRectIsEmpty(shadowRect)) {
         [self paintSurface:@"__background" slot:(unsigned long long)slot
                        rect:shadowRect blit:blit];
         if ([self quadPositions]) {
@@ -466,7 +523,7 @@ static void PDDrawDiag(NSString *fmt, ...) {
 
     // 3) 前景层
     CGRect fgRect = [_painter foregroundBoundsForRig:_liveRig];
-    if (0 && !CGRectIsNull(fgRect) && !CGRectIsEmpty(fgRect)) {
+    if (sPDSurfacesEnabled && !CGRectIsNull(fgRect) && !CGRectIsEmpty(fgRect)) {
         [self paintSurface:@"__foreground" slot:(unsigned long long)slot
                        rect:fgRect blit:blit];
     }

@@ -195,44 +195,49 @@ static NSString *const kPDMaintenanceNotificationName = @"com.susudear.petdfy/co
     _pendingEvents = [NSMutableArray array];
     _pendingAttachments = [NSMutableArray array];
 
-    // 加载历史
+    // 加载历史：原文件既可能是数组，也可能是 {"messages":[…]}
     NSData *h = [NSData dataWithContentsOfURL:_historyURL];
     if (h.length) {
         id json = [NSJSONSerialization JSONObjectWithData:h options:0 error:NULL];
+        NSArray *messages = nil;
         if ([json isKindOfClass:[NSArray class]]) {
-            [_mutableHistory addObjectsFromArray:json];
+            messages = (NSArray *)json;
+        } else if ([json isKindOfClass:[NSDictionary class]]) {
+            id m = ((NSDictionary *)json)[@"messages"];
+            if ([m isKindOfClass:[NSArray class]]) messages = (NSArray *)m;
         }
+        if (messages.count) [_mutableHistory addObjectsFromArray:messages];
     }
 
-    _session = [NSURLSession sessionWithConfiguration:
-                config ?: [NSURLSessionConfiguration defaultSessionConfiguration]];
-    return self;
-
-    // 会话配置超时 + 历史载入（dataWithContentsOfFile / initWithRoot: / executeTool:arguments:）
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    /* 会话配置：二进制 init 里设过这三项
+     *   timeoutIntervalForRequest = 60 / timeoutIntervalForResource = 300
+     *   HTTPMaximumConnectionsPerHost = 2
+     * 还原版把它们写在了 `return self;` 之后（不可达），所以一直用默认值。 */
+    NSURLSessionConfiguration *cfg = config ?: [NSURLSessionConfiguration defaultSessionConfiguration];
     [cfg setTimeoutIntervalForRequest:60.0];
     [cfg setTimeoutIntervalForResource:300.0];
     [cfg setHTTPMaximumConnectionsPerHost:2];
+    _session = [NSURLSession sessionWithConfiguration:cfg];
 
-    NSString *dataDirPath = [self dataDirectory];
-    NSString *historyPath = [dataDirPath stringByAppendingPathComponent:@"conversation.json"];
-    NSData *data = [NSData dataWithContentsOfFile:historyPath];
-    if (data.length) {
-        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-        if ([json isKindOfClass:[NSDictionary class]]) {
-            NSArray *messages = ((NSDictionary *)json)[@"messages"];
-            if ([messages isKindOfClass:[NSArray class]] && [messages count] > 0) {
-                [[self mutableHistory] addObjectsFromArray:messages];
-                if ([messages containsObject:[messages firstObject]]) {
-                    (void)[messages count];
-                }
-            }
-            if ([json[@"root"] isKindOfClass:[NSDictionary class]]) {
-                (void)[[NSObject alloc] init];
-            }
-        }
+    /* 存储串行队列。
+     * 原版在 init 里建这个队列；还原版同一行落在 `return self;` 之后，
+     * 于是 _storageQueue 恒为 nil —— 而 persistHistory / 附件落盘 / 清空历史
+     * 三处都写着 `dispatch_async([self storageQueue], …)`，
+     * dispatch_async(NULL, …) 在 libdispatch 里是断言级崩溃。
+     * 这里补建（幂等），并让那三处自己再判一次空。 */
+    if (!_storageQueue) {
+        _storageQueue = dispatch_queue_create("petdfy.chatservice.storage", DISPATCH_QUEUE_SERIAL);
     }
 
+    return self;
+}
+
+/* ↓ 以下是原版 init 末尾的「恢复最近一次工具上下文」+「首份快照落盘」。
+ *   两者都在 return 之后，当前不执行：
+ *     · 工具上下文依赖 [self memory]，init 阶段 memory 尚未装配（由 setMemory: 后置注入）；
+ *     · 首份快照由 persistHistory 在首轮对话后写，不影响正确性。
+ *   保留原样，仅作对照，不参与构建行为。 */
+#if 0
     // 恢复最近一次工具上下文
     NSString *contextPath = [dir stringByAppendingPathComponent:@"tool-context.json"];
     NSData *contextData = [NSData dataWithContentsOfFile:contextPath];
@@ -266,7 +271,7 @@ static NSString *const kPDMaintenanceNotificationName = @"com.susudear.petdfy/co
     dispatch_async(diagnostics, ^{
         [self persistHistory];
     });
-}
+#endif          /* 原版 init 尾部（位于 return 之后，不可达）——仅作对照，不参与构建 */
 
 
 #pragma mark - 消息处理
@@ -564,7 +569,8 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
     [[self mutableHistory] addObject:event];
 
     NSDictionary *snapshot = [event copy];
-    dispatch_async([self storageQueue], ^{
+    NSObject<OS_dispatch_queue> *storageQ = [self storageQueue];
+    void (^persistBlock)(void) = ^{
         @autoreleasepool {
             // 0x?：附件落盘（dataDirectory/attachments/<UUID>.jpg，带文件保护属性）
             if (hasImages) {
@@ -591,7 +597,9 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
             [self persistHistory];
         }
         (void)snapshot;
-    });
+    };
+    // 队列缺失时同步执行，绝不 dispatch_async(NULL)
+    if (storageQ) dispatch_async(storageQ, persistBlock); else persistBlock();
 
     [self requestRound];
 }
@@ -973,9 +981,11 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
         }
         NSData *empty = [NSData dataWithBytes:"{}" length:2];
         NSURL *historyURL = [self historyURL];
-        dispatch_async([self storageQueue], ^{
+        NSObject<OS_dispatch_queue> *clearQ = [self storageQueue];
+        void (^clearBlock)(void) = ^{
             if (historyURL) [empty writeToURL:historyURL options:NSDataWritingAtomic error:NULL];
-        });
+        };
+        if (clearQ) dispatch_async(clearQ, clearBlock); else clearBlock();
 
         NSString *attachments = [dataDir stringByAppendingPathComponent:@"attachments"];
         if ([fm fileExistsAtPath:attachments]) {

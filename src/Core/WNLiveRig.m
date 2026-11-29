@@ -140,7 +140,19 @@ static double WNPoseValue(id container, NSString *key, double dflt) {
             }
             if ([chosen isKindOfClass:[NSDictionary class]]) {
                 _model = chosen;
-                _sourceModel = chosen;
+                /* sourceModel = 顶层 json **合并** 选中的那套服装。
+                 *
+                 * 二进制依据：-initWithResourceURL:scheme:seed:freeGround: 的调用表里
+                 * 有 `addEntriesFromDictionary:`；而读 sourceModel 的代码找的是顶层键
+                 * （feat / schemes / scheme / skin / AX,AY,rot,kx,ky / faceConfig），
+                 * 读 _model 的代码找的是单套键（parts / view / deformers）。
+                 * 还原版原来直接 `_sourceModel = chosen`，导致顶层键全取不到，
+                 * 眼睛、腮红、组变换、叠加层一并静默失效。 */
+                NSMutableDictionary *merged = [json isKindOfClass:[NSDictionary class]]
+                                            ? [json mutableCopy]
+                                            : [NSMutableDictionary dictionary];
+                [merged addEntriesFromDictionary:chosen];
+                _sourceModel = [merged copy];
                 if ([json isKindOfClass:[NSDictionary class]]) {
                     id tables = json[@"tables"];
                     if ([tables isKindOfClass:[NSDictionary class]]) _tables = tables;

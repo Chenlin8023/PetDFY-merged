@@ -30,6 +30,7 @@ jobs:
           set -euo pipefail
           python3 tools/check_contracts.py
           python3 tools/check_layers.py .
+          python3 tools/check_structure.py .
 
       - name: Setup Theos
         run: |

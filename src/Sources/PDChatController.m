@@ -622,9 +622,24 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
 
     PDPreferences *prefs = [PDPreferences shared];
-    [self setBubbleSize:[prefs doubleForKey:@"BubbleSize" fallback:1.0]];
-    [self setFontSize:[prefs doubleForKey:@"ChatFontSize" fallback:15.0]];
-    [self setBubbleSpeed:[prefs doubleForKey:@"BubbleSpeed" fallback:1.0]];
+    /* ChatFontSize 是**倍数**（布局里是 (s*14.5) * fontSize），缺省写成 15.0
+     * 就等于字号放大 15 倍：气泡被撑成一块大方块（实机就是那个"黑色正方形"），
+     * 输入框算出来的高度溢出后又被 MIN/MAX 夹成 0 —— 于是"对话框弹不出来"。
+     * 这里做一次兼容归一 + 上下限夹取，任何写坏的偏好都不至于把布局炸掉。 */
+    double bubbleSize = [prefs doubleForKey:@"BubbleSize" fallback:1.0];
+    if (bubbleSize > 3.0) bubbleSize /= 15.0;                 // 旧值按"磅"存过
+    bubbleSize = fmin(fmax(bubbleSize, 0.6), 2.0);
+
+    double fontSize = [prefs doubleForKey:@"ChatFontSize" fallback:1.0];
+    if (fontSize > 3.0) fontSize /= 15.0;                      // 同上：15 → 1.0
+    fontSize = fmin(fmax(fontSize, 0.7), 2.0);
+
+    double bubbleSpeed = [prefs doubleForKey:@"BubbleSpeed" fallback:1.0];
+    bubbleSpeed = fmin(fmax(bubbleSpeed, 0.2), 5.0);
+
+    [self setBubbleSize:bubbleSize];
+    [self setFontSize:fontSize];
+    [self setBubbleSpeed:bubbleSpeed];
     BOOL allowSpeech = [prefs boolForKey:@"SpeechEnabled" fallback:YES];
     [self setTalkSound:allowSpeech];
     [self setSpeechSettings:@{ @"enabled": @(allowSpeech), @"speed": @([self bubbleSpeed]) }];
@@ -2206,11 +2221,32 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [[self dismissTimer] invalidate];
     [self setDismissTimer:nil];
 
+    /* ── 逐条对照二进制（-scheduleDismiss 0x21978，936 B）────────────────────
+     * 检查的键：kind / ask / beats / rush（CFString @0xfaf10 / @0xfc770 /
+     * @0xfc950 / @0xfce50）。
+     * 定时器块在 0x21ce0，全函数只有一条实质动作：
+     *     0x21cf0 add x0,x0,#0x20 → objc_loadWeakRetained(&weakSelf)
+     *     0x21cfc bl beginBeat
+     * 也就是说：**到点 = 播下一拍**，既不是 setClosed:，也不是 close，
+     * 更不是 advanceQueue（advanceQueue 在 current 未清时会直接 return）。
+     *
+     * 还原版原来在这里 setClosed:YES 关掉整个面板，于是
+     *   ① 拍链断了（必须手动开关对话框才推进）
+     *   ② overlay 永远持有一个 closed==YES 的控制器（dismissHandler 没被调用）
+     *   ③ 该控制器的 showComposer / layoutBubbles 永久早退 → 对话框再也打不开
+     * 现在按二进制改回 beginBeat。
+     */
     NSDictionary *current = [self current];
+    if (!current) {
+        // 原版会装一个「到点只调 beginBeat」的定时器，而 beginBeat 首行就判 current 为空。
+        // 等价于什么都不做，这里直接省掉这次无意义的排程。
+        return;
+    }
     if ([[[self speech] valueForKey:@"busy"] boolValue]) {
         return;
     }
-    if ([current objectForKeyedSubscript:@"optionId"]) {
+    // 原版按 kind == "ask" 早退（ask 要等用户点选），不是按 optionId 存在与否
+    if ([[current objectForKeyedSubscript:@"kind"] isEqual:@"ask"]) {
         return;
     }
     if ([[self replyScroll] isTracking] || [[self replyScroll] isDecelerating]) {
@@ -2232,22 +2268,21 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
     double speed = [self bubbleSpeed];
     double delay = MAX(2.5, remaining / MAX(speed, 1.0));
-    BOOL resume = [[current objectForKeyedSubscript:@"resumeComposer"] boolValue];
-    (void)resume;
+    // 原版读 "rush"：赶进度时不等待，直接进下一拍
+    if ([[current objectForKeyedSubscript:@"rush"] boolValue]) {
+        delay = 0.0;
+    }
 
     typeof(self) weakSelf = self;
     NSTimer *timer = [NSTimer timerWithTimeInterval:delay
                                             repeats:NO
                                               block:^(NSTimer *fired) {
-        typeof(self) strongSelf = weakSelf;
-        if (!strongSelf) {
+        typeof(self) s = weakSelf;
+        if (!s) {
             return;
         }
-        [strongSelf setDismissTimer:nil];
-        [strongSelf setClosed:YES];
-        [strongSelf cancelVoiceInput];
-        [strongSelf stopSpeech];
-        [strongSelf stopReveal];
+        [s setDismissTimer:nil];
+        [s beginBeat];          // 0x21cfc
     }];
     [self setDismissTimer:timer];
     [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSDefaultRunLoopMode];

@@ -77,6 +77,29 @@
 #import <UIKit/UIKit.h>
 #import <math.h>
 
+/* ── 组变换参数的真正宿主 ────────────────────────────────────────────────
+ * `applyGroup:` / `shadowOperationsForRig:` / `foregroundBoundsForRig:` 都按
+ * AX / AY / rot / kx / ky 做 CTM，但还原版从 `[rig sourceModel]` 取这五个键。
+ * 实测（1.2.1-3 的资产包，顶层与单套字典都查过）**模型里没有这几个键**，
+ * 于是恒取默认值 0/1，CTM 变成单位变换 —— 覆盖层/阴影层被画在原位，
+ * 实机表现就是一块贴死在屏幕上、随帧重绘的方块。
+ *
+ * 真正的来源是 `WNMotion -transform`：WNMotion+Render 每帧
+ *   setTransform:@{AX:p.x, AY:p.fy, ax:128, ay:256, kx:…, ky:…, rot:…}
+ * 键名与这里读的完全一致。所以先读 motion.transform，取不到再退回模型。
+ */
+static NSDictionary *PDGroupTransform(id rig) {
+    id motion = [rig respondsToSelector:@selector(motion)] ? [rig motion] : nil;
+    if ([motion respondsToSelector:@selector(transform)]) {
+        id t = [motion performSelector:@selector(transform)];
+        if ([t isKindOfClass:[NSDictionary class]] && [(NSDictionary *)t count] > 0) {
+            return (NSDictionary *)t;
+        }
+    }
+    id model = [rig respondsToSelector:@selector(sourceModel)] ? [rig sourceModel] : nil;
+    return [model isKindOfClass:[NSDictionary class]] ? (NSDictionary *)model : @{};
+}
+
 @implementation WNPainter
 
 #pragma mark - 生命周期
@@ -697,7 +720,7 @@
 - (void)applyGroup:(CGContextRef)ctx rig:(WNLiveRig *)rig {
     if (!ctx || !rig) return;
 
-    NSDictionary *m = [rig sourceModel];
+    NSDictionary *m = PDGroupTransform(rig);
     double AX  = [self doubleValue:0.0 forKey:@"AX"  in:m];
     double AY  = [self doubleValue:0.0 forKey:@"AY"  in:m];
     double rot = [self doubleValue:0.0 forKey:@"rot" in:m];
@@ -763,7 +786,7 @@
     NSMutableArray *ops = [NSMutableArray array];
     if (!rig) return ops;
 
-    NSDictionary *m = [rig sourceModel];
+    NSDictionary *m = PDGroupTransform(rig);
     double AX  = [self doubleValue:0.0 forKey:@"AX"  in:m];
     double AY  = [self doubleValue:0.0 forKey:@"AY"  in:m];
     double rot = [self doubleValue:0.0 forKey:@"rot" in:m];
@@ -837,61 +860,79 @@
     if (!rig) return CGRectZero;
 
     WNMotion *motion = rig.motion;                      // 0x58a2c
-    CGRect frame = CGRectZero;   // 还原缺项：WNLiveRig 无 frame 属性，先用零矩形兜底        // 0x58a38
-    NSDictionary *cfg = [rig sourceModel][@"faceConfig"];  // 0x58a48
-    (void)cfg;
+    (void)motion;
 
-    // 以 frame 为初值，遍历所有部件顶点做并集
-    CGRect box = frame;
-    CGFloat minX = CGRectGetMinX(box), maxX = CGRectGetMaxX(box);
-    CGFloat minY = CGRectGetMinY(box), maxY = CGRectGetMaxY(box);
-
-    NSDictionary *m = [rig sourceModel];
-    double AX  = [self doubleValue:0.0 forKey:@"AX"  in:m];   // 0x58be4
-    double AY  = [self doubleValue:0.0 forKey:@"AY"  in:m];   // 0x58c08
-    double rot = [self doubleValue:0.0 forKey:@"rot" in:m];   // 0x58c34
-    double kx  = [self doubleValue:1.0 forKey:@"kx"  in:m];   // 0x58c98
-    double ky  = [self doubleValue:1.0 forKey:@"ky"  in:m];   // 0x58cc0
-    (void)AX; (void)AY; (void)rot; (void)kx; (void)ky; (void)motion;
-
-    return CGRectMake(minX, minY, maxX - minX, maxY - minY);
-
-    // 前景包围盒 = 各部件矩形经变换后并集，再加上粒子（CGRectNull 起步 / CGRectUnion 累加）
-    CGRect unionRect = CGRectNull;
-    WNLiveRig *rigNow = [rig isKindOfClass:[WNLiveRig class]] ? rig : nil;
-    if (rigNow) {
-        NSArray *parts = [rigNow order];
-        for (NSNumber *index in parts) {
-            if (![index isKindOfClass:[NSNumber class]]) continue;
-            if ([index boolValue] == NO && index.integerValue == 0) { /* 首部件仍要算 */ }
-            CGPoint p = [rigNow point:CGPointMake(128.0, 96.0) deformer:@"body"];
-            CGAffineTransform t = CGAffineTransformMakeTranslation(p.x, p.y);
-            t = CGAffineTransformRotate(t, 0.0);
-            t = CGAffineTransformScale(t, 1.0, 1.0);
-            t = CGAffineTransformTranslate(t, -128.0, -96.0);
-            CGAffineTransform transform = t;
-            CGRect rawRect = CGRectMake(64.0, 32.0, 128.0, 192.0);
-            CGRect bodyRect = CGRectApplyAffineTransform(rawRect, transform);
-            bodyRect = CGRectInset(bodyRect, 4.0, 4.0);
-            if (!CGRectIsEmpty(bodyRect) && !CGRectIsNull(unionRect)) {
-                bodyRect = CGRectIntersection(unionRect, bodyRect);
-                if (CGRectIsEmpty(bodyRect)) bodyRect = CGRectInset(CGRectApplyAffineTransform(rawRect, transform), 4.0, 4.0);
-            }
-            unionRect = CGRectIsNull(unionRect) ? bodyRect : CGRectUnion(unionRect, bodyRect);
-            break;
-        }
-
-        NSArray *particles = [rigNow respondsToSelector:@selector(particles)]
-            ? [rigNow performSelector:@selector(particles)] : nil;
-        for (NSDictionary *particle in particles) {
-            if (![particle isKindOfClass:[NSDictionary class]]) continue;
-            double px = [particle[@"x"] doubleValue];
-            double py = [particle[@"y"] doubleValue];
-            CGRect pr = CGRectMake(px - 8.0, py - 8.0, 16.0, 16.0);
-            unionRect = CGRectIsNull(unionRect) ? pr : CGRectUnion(unionRect, pr);
+    /* 二进制语义：把每个部件的 box 四角经各自 deformer 映射后求并集，
+     * 再并上粒子矩形；没有任何部件时退化为零矩形。
+     *
+     * 还原版原来在这里 `frame = CGRectZero` 后直接
+     * `return CGRectMake(minX,…)`，把真正的并集计算（35 行）留在了 return 之后，
+     * 于是本方法恒返回零矩形 —— 连带
+     *   · -shadowBoundsForRig: 内部先判 empty 直接返回零
+     *   · __foreground / __background 两层表面被 "!CGRectIsEmpty" 全部跳过
+     * 实机表现就是：没有落影、没有前景高光层。
+     */
+    NSArray *parts = nil;
+    if ([rig respondsToSelector:@selector(model)]) {
+        id model = [rig model];
+        if ([model isKindOfClass:[NSDictionary class]]) {
+            id p = ((NSDictionary *)model)[@"parts"];
+            if ([p isKindOfClass:[NSArray class]]) parts = (NSArray *)p;
         }
     }
-    return CGRectIsNull(unionRect) ? CGRectZero : unionRect;
+
+    CGRect unionRect = CGRectNull;
+    for (id item in parts) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *box = ((NSDictionary *)item)[@"box"];
+        if (![box isKindOfClass:[NSArray class]] || box.count < 4) continue;
+        double bx = [box[0] doubleValue], by = [box[1] doubleValue];
+        double bw = [box[2] doubleValue], bh = [box[3] doubleValue];
+        NSString *parent = ((NSDictionary *)item)[@"parent"];
+        if (![parent isKindOfClass:[NSString class]] || parent.length == 0) parent = @"body";
+
+        CGPoint c[4] = {
+            [rig point:CGPointMake(bx,      by)      deformer:parent],
+            [rig point:CGPointMake(bx + bw, by)      deformer:parent],
+            [rig point:CGPointMake(bx,      by + bh) deformer:parent],
+            [rig point:CGPointMake(bx + bw, by + bh) deformer:parent],
+        };
+        double minX = DBL_MAX, minY = DBL_MAX, maxX = -DBL_MAX, maxY = -DBL_MAX;
+        BOOL any = NO;
+        for (int i = 0; i < 4; i++) {
+            if (!isfinite(c[i].x) || !isfinite(c[i].y)) continue;
+            any = YES;
+            if (c[i].x < minX) minX = c[i].x;
+            if (c[i].x > maxX) maxX = c[i].x;
+            if (c[i].y < minY) minY = c[i].y;
+            if (c[i].y > maxY) maxY = c[i].y;
+        }
+        if (!any) continue;
+        CGRect r = CGRectMake(minX, minY, maxX - minX, maxY - minY);
+        unionRect = CGRectIsNull(unionRect) ? r : CGRectUnion(unionRect, r);
+    }
+
+    // 粒子（汗/泪等）也参与前景包围盒
+    if ([rig respondsToSelector:@selector(particles)]) {
+        id particles = [rig performSelector:@selector(particles)];
+        if ([particles isKindOfClass:[NSArray class]]) {
+            for (id particle in (NSArray *)particles) {
+                if (![particle isKindOfClass:[NSDictionary class]]) continue;
+                double px = [((NSDictionary *)particle)[@"x"] doubleValue];
+                double py = [((NSDictionary *)particle)[@"y"] doubleValue];
+                if (!isfinite(px) || !isfinite(py)) continue;
+                CGRect pr = CGRectMake(px - 8.0, py - 8.0, 16.0, 16.0);
+                unionRect = CGRectIsNull(unionRect) ? pr : CGRectUnion(unionRect, pr);
+            }
+        }
+    }
+
+    if (CGRectIsNull(unionRect) || CGRectIsEmpty(unionRect)) return CGRectZero;
+
+    // 上限保护：避免异常 deformer 让表面四边形铺满整屏
+    double w = unionRect.size.width, h = unionRect.size.height;
+    if (w > 4096.0 || h > 4096.0) return CGRectZero;
+    return unionRect;
 }
 
 

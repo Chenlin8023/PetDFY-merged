@@ -133,6 +133,7 @@ extern void dispatch_block_cancel(dispatch_block_t block);
 #import "PDAssetInstaller.h"
 #import "PDKeyboardMonitor.h"
 #import "PDActiveInterfaceOrientationMonitor.h"
+#import "PDSpeechBubbleView.h"     /* 黑方块归因探针：读 outline / backgroundColor */
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -1504,6 +1505,14 @@ static BOOL PDIsDeviceLocked(void) {
                   NSStringFromCGRect([[self.chatController inputBubble] frame]),
                   NSStringFromCGRect([[self.chatController replyBubble] frame]),
                   NSStringFromCGRect(chatView.bounds));
+        /* 黑方块归因探针：气泡是否被解除隐藏、底色是否不透明、outline 有没有路径。
+         * 三者任一异常都会在屏幕上表现为一块纯色矩形（压在宠物上方）。 */
+        PDSpeechBubbleView *rb = (PDSpeechBubbleView *)[self.chatController replyBubble];
+        CGColorRef bg = rb ? rb.backgroundColor.CGColor : NULL;
+        PDInitLog(@"showChat: replyBubble=%@ hidden=%d alpha=%.2f bgAlpha=%.2f outlinePath=%d",
+                  rb ? @"ok" : @"nil", (int)rb.hidden, (double)rb.alpha,
+                  bg ? (double)CGColorGetAlpha(bg) : -1.0,
+                  (int)(rb.outline.path != NULL));
     } else {
         PDInitLog(@"showChat: chatView=%@ rootView=%@", chatView ? @"ok" : @"nil", rootView ? @"ok" : @"nil");
     }
