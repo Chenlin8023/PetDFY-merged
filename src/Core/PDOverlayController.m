@@ -690,7 +690,16 @@ static BOOL PDInstallCombinedArchive(void) {
         PDDiag(@"runtime applied: sound=%d roam=%@ interactive=%d ai=%d motion=%@",
                sound, roam, self.preferences.interactive, self.ai != nil, motion ? @"yes" : @"nil");
     };
-    if ([[self loadedAppearance] isEqual:sig]) {
+    /* 签名缓存必须绑定「当前这一台 renderer」。
+     *
+     * 实机证据（build-36 diag）：`resetLive: begin scheme=… outfit=maid` 出现 9 次，
+     * 而偏好里 Outfit=cape。原因是 WNRenderer -init 走的是
+     * resetLiveWithScheme:freeGround:（outfit=nil → 兜底 maid），
+     * 而这里只比较 @"cape|minimax" 这种签名：签名没变就直接 return，
+     * 于是新建的 renderer 永远停在 maid —— 屏幕上就是「装扮不对」。
+     * 把 renderer 身份并进判据：换了 renderer 就必须重装一次外观。 */
+    static __weak WNRenderer *sPDAppliedRenderer = nil;
+    if ([[self loadedAppearance] isEqual:sig] && sPDAppliedRenderer == _pet.renderer) {
         applyRuntime(_pet.renderer.liveRig.motion);
         return;
     }
@@ -711,6 +720,7 @@ static BOOL PDInstallCombinedArchive(void) {
     (void)arc4random();
 
     [self setLoadedAppearance:sig];
+    sPDAppliedRenderer = renderer;
     [self setLastSize:CGSizeZero];
 
     if ([_preferences responsive]) {

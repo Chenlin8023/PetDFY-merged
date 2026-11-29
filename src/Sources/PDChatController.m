@@ -41,6 +41,10 @@
 #import "PDSoundPlayer.h"
 #import <UIKit/UIKit.h>
 #import <PhotosUI/PhotosUI.h>
+
+/* 前置声明：思考点既可能是 UIView 也可能是 CAShapeLayer，取统一取层器。
+   （定义见「布局」小节；这里先声明，供 -updateColors 使用。） */
+static CALayer *PDDotLayer(id dot);
 #import <QuartzCore/QuartzCore.h>
 
 
@@ -236,8 +240,8 @@
     [self.sendButton setTitleColor:text forState:UIControlStateNormal];
     [self.closeButton setTitleColor:text forState:UIControlStateNormal];
 
-    for (UIView *dot in self.dots) {
-        dot.layer.borderColor = inputLine.CGColor;
+    for (id dot in self.dots) {
+        PDDotLayer(dot).borderColor = inputLine.CGColor;
     }
     for (UIButton *option in self.optionButtons) {
         [option setTitleColor:text forState:UIControlStateNormal];
@@ -251,6 +255,22 @@
 }
 
 #pragma mark - 布局
+
+/* 思考点（self.dots）在 buildUI 里是 **CAShapeLayer**（见 -viewDidLoad 里
+ * `CAShapeLayer *dot = [CAShapeLayer layer]` → `[replyBubble.layer addSublayer:]`），
+ * 但 updateColors / layoutBubbles / setThinking 三处都把它当 UIView 用
+ * `dot.layer.xxx`；对 CALayer 发 `-layer` 就是 unrecognized selector。
+ *
+ * 实机证据：build.42 装上后点「打开大鲸鱼对话」→ SAFE MODE，
+ * SpringBoard-2026-11-29-180552.ips：
+ *   exceptionReason = -[CAShapeLayer layer]: unrecognized selector sent to instance 0x28115a900
+ *   栈：-[UIViewController view] → loadViewIfRequired → viewDidLoad → … → forwarding
+ * 统一用这个取层函数，UIView / CALayer 都能吃。 */
+static CALayer *PDDotLayer(id dot) {
+    if ([dot isKindOfClass:[CALayer class]]) return (CALayer *)dot;
+    if ([dot isKindOfClass:[UIView class]])   return [(UIView *)dot layer];
+    return nil;
+}
 
 /// 0x1d53c。属性串：行距 = 字号 × 0.25，按词换行。
 static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColor *color) {
@@ -320,9 +340,9 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
                     CGFloat dotSide = 3 * unit;
                     NSUInteger dotX = 18;
                     for (NSUInteger i = 0; i < dotCount; i++) {
-                        UIView *dot = dots[i];
-                        [dot setFrame:CGRectMake(unit * dotX, dotY, dotSide, dotSide)];
-                        dot.layer.cornerRadius = dotSide * 0.5;
+                        id dot = dots[i];
+                        [(CALayer *)dot setFrame:CGRectMake(unit * dotX, dotY, dotSide, dotSide)];
+                        PDDotLayer(dot).cornerRadius = dotSide * 0.5;
                         dotX += 5;
                     }
                 }
@@ -2030,9 +2050,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
     NSArray *dots = [self dots];
     for (NSUInteger index = 0; index < [dots count]; index++) {
-        UIView *dot = [dots objectAtIndexedSubscript:index];
+        id dot = [dots objectAtIndexedSubscript:index];
         [dot setHidden:!thinking];
-        [dot.layer removeAllAnimations];
+        [PDDotLayer(dot) removeAllAnimations];
         if (!thinking) {
             continue;
         }
@@ -2042,7 +2062,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         [animation setDuration:0.9];
         animation.beginTime = CACurrentMediaTime() + 0.15 * index;
         animation.repeatCount = HUGE_VALF;
-        [dot.layer addAnimation:animation forKey:@"thinking"];
+        [PDDotLayer(dot) addAnimation:animation forKey:@"thinking"];
     }
 }
 

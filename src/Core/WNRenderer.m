@@ -235,8 +235,13 @@
     }
 
     // ---- 实时装配（默认主题/服装）----
+    // 二进制此处只传 scheme；恢复版补上 outfit：否则每次新建 renderer 都落到
+    // "maid" 兜底，而 applyAppearance 的签名缓存会认为"外观没变"不再重装，
+    // 结果偏好里选的 cape/crew/sailor 永远上不了身（实机 build-36 复现）。
     NSString *scheme = PDAIString(PDAIPreference(@"Scheme", @"deepseek"));
-    [self resetLiveWithScheme:scheme freeGround:NO];
+    NSString *outfit = PDAIString(PDAIPreference(@"Outfit", @"maid"));
+    PDInitLog(@"renderer init: scheme=%@ outfit=%@", scheme, outfit);
+    [self resetLiveWithScheme:scheme outfit:outfit freeGround:NO];
 
     return self;
 

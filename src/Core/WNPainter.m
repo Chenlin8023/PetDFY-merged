@@ -327,9 +327,27 @@
     // 即 [motion frame] 返回 NSDictionary（不是 rig.frame、不是 CGRect）。
     WNMotion *motion = [rig motion];             // 0x54e88
     NSDictionary *frame = [motion frame];                     // 0x54e94
-    NSDictionary *cfg   = frame[@"faceConfig"];               // 0x54ea8 接收者 x24 = frame
-    NSDictionary *model = frame[@"face"];                     // 0x54ec0 同上
+    /* 生产者写的是字符串：frame[@"face"] = self.faceName（WNMotion.m:1369 /
+     * WNMotion+Render.m:105），眼睛几何在 frame[@"eyes"] 的 [dx,dy,rx,ry] 四元组里。
+     * 这里若直接把它当字典取 objectForKeyedSubscript: 会 unrecognized selector，
+     * 所以先做类型判等；类型不符时退回读 frame[@"eyes"]。 */
+    id faceObj = frame[@"face"];
+    NSDictionary *cfg   = [frame[@"faceConfig"] isKindOfClass:[NSDictionary class]]
+                        ? (NSDictionary *)frame[@"faceConfig"] : nil;
+    NSDictionary *model = [faceObj isKindOfClass:[NSDictionary class]]
+                        ? (NSDictionary *)faceObj : nil;
     (void)frame;
+
+    static BOOL sPDFaceProbeLogged = NO;
+    if (!sPDFaceProbeLogged) {
+        sPDFaceProbeLogged = YES;
+        PDInitLog(@"[face] frame.face=%@ faceConfig=%@ eyes=%lu mood=%@",
+                  NSStringFromClass([faceObj class]) ?: @"nil",
+                  cfg ? @"ok" : @"nil",
+                  (unsigned long)([frame[@"eyes"] isKindOfClass:[NSArray class]]
+                                  ? [(NSArray *)frame[@"eyes"] count] : 0),
+                  [motion currentFaceName] ?: @"nil");
+    }
 
     double t = [self doubleValue:0.0 forKey:@"t" in:cfg];      // 0x54edc
 
@@ -347,9 +365,14 @@
     }
 
     // ── blink / eyeClose / look / brows ─────────────────────────────────
-    double blink    = [self doubleValue:0.0 forKey:@"blink"    in:model];  // 0x55004
-    double eyeClose = [self doubleValue:0.0 forKey:@"eyeClose" in:model];  // 0x55010
-    NSArray *look   = model[@"look"];                            // 0x55028
+    /* 这三个量在 **frame 顶层**（WNMotion.m:1362-1367 的 @"look"/@"blink"/@"eyeClose"），
+     * 不在 face 字典里。原写法从 model 取，model 又是字符串，于是恒为 0 ——
+     * 眼睛永远"全闭"，屏幕上等于没有表情。 */
+    NSDictionary *metrics = model ?: ([frame isKindOfClass:[NSDictionary class]] ? frame : nil);
+    double blink    = [self doubleValue:0.0 forKey:@"blink"    in:metrics];  // 0x55004
+    double eyeClose = [self doubleValue:0.0 forKey:@"eyeClose" in:metrics];  // 0x55010
+    id lookObj      = metrics[@"look"];                            // 0x55028
+    NSArray *look   = [lookObj isKindOfClass:[NSArray class]] ? lookObj : nil;
     (void)look;
 
     double browY = 0.0;                                          // 0x55098
@@ -357,8 +380,10 @@
     if ([brows isEqual:@"angry"])      browY =  0.2;             // 0xc5e08
     else if ([brows isEqual:@"sad"])   browY = -0.16;            // 0xc67e0
 
-    // ── 眼睛：model[@"eye"] 两项，i=0 左 / i=1 右 ───────────────────────
-    NSArray *eyes = model[@"eye"];
+    // ── 眼睛：faceConfig[@"eyes"] 两项（素材 tables.faces[mood].eyes），i=0 左 / i=1 右 ──
+    id eyesObj = cfg[@"eyes"];
+    if (![eyesObj isKindOfClass:[NSArray class]]) eyesObj = model[@"eye"];
+    NSArray *eyes = [eyesObj isKindOfClass:[NSArray class]] ? eyesObj : @[];
     NSUInteger eyeCount = MIN(eyes.count, (NSUInteger)2);
     for (NSUInteger i = 0; i < eyeCount; i++) {
         NSDictionary *eye = eyes[i];                             // 0x552e0
@@ -437,8 +462,9 @@
 
     // ── 嘴：talk 优先，否则查 MOUTH 表 ──────────────────────────────────
     double gap = 0.0;                                            // 0x559d0 model[@"gap"]
-    NSArray *gaps = model[@"gap"];
-    if ([gaps isKindOfClass:[NSArray class]] && gaps.count >= 2) {
+    id gapsObj = cfg[@"gap"] ?: model[@"gap"];                   // 生产者写在 faceConfig 里
+    NSArray *gaps = [gapsObj isKindOfClass:[NSArray class]] ? gapsObj : nil;
+    if (gaps.count >= 2) {
         gap = [gaps[0] doubleValue] - [gaps[1] doubleValue];
     }
 
@@ -494,8 +520,13 @@
     // 0x561xx 段：接收者均为 motion（x0 由 0x54e88 后未改），[motion frame] 返回 NSDictionary
     WNMotion *motion = [rig motion];
     NSDictionary *frame = [motion frame];
-    NSDictionary *cfg = frame[@"faceConfig"];
-    NSDictionary *model = frame[@"face"];
+    /* 同 faceOperationsForRig：生产者的 frame[@"face"] 是字符串，
+     * frame[@"faceConfig"] 才是 faces[mood] 字典。这里做类型判等，
+     * 避免把字符串当字典取下标（unrecognized selector）。 */
+    NSDictionary *cfg = [frame[@"faceConfig"] isKindOfClass:[NSDictionary class]]
+                      ? (NSDictionary *)frame[@"faceConfig"] : nil;
+    NSDictionary *model = [frame[@"face"] isKindOfClass:[NSDictionary class]]
+                      ? (NSDictionary *)frame[@"face"] : nil;
 
     for (id op in ops) {
         if ([op isKindOfClass:[NSArray class]]) {
@@ -503,7 +534,9 @@
             id value = ((NSArray *)op).count > 1 ? ((NSArray *)op)[1] : nil;
 
             if ([key isEqual:@"eye"]) {
-                NSArray *look = model[@"look"];
+                // look 在 frame 顶层（frame[@"look"]），不在 model 里
+                id lookObj = [frame isKindOfClass:[NSDictionary class]] ? frame[@"look"] : nil;
+                NSArray *look = [lookObj isKindOfClass:[NSArray class]] ? lookObj : nil;
                 double ix = [look isKindOfClass:[NSArray class]] && look.count > 0
                             ? [look[0] doubleValue] : 0.0;
                 double iy = [look isKindOfClass:[NSArray class]] && look.count > 1
