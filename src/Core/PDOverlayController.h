@@ -41,6 +41,7 @@ typedef struct {
     double _lastSafeTop;
     NSString * _loadedAppearance;
     NSString * _lastError;
+    NSInteger _startRetryCount;   /* [Chenlin8023] ensureWindow 失败退避计数 */
     NSArray * _hoverButtons;
     NSArray * _hoverActions;
     PDAIPetRuntime * _ai;

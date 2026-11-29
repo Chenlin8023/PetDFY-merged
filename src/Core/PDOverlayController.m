@@ -223,7 +223,8 @@ static void PDOverlayPrefsChanged(CFNotificationCenterRef center,
            @([[NSFileManager defaultManager] fileExistsAtPath:bundlePath]),
            @(modelExists));
     if (!modelExists) {
-        _lastError = @"missing live/model.json";
+        _lastError = [NSString stringWithFormat:@"missing live/model.json at %@（导入素材包缺 live/model.json 时，删除 /var/mobile/Xfy 可回退内置素材）", bundlePath];
+        PDDiag(@"ensureWindow FAIL: %@", _lastError);
         return NO;
     }
 
@@ -417,12 +418,19 @@ static BOOL PDInstallCombinedArchive(void) {
 
     // 3) 建窗口
     if (![self ensureWindow]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+        // [Chenlin8023] 失败退避：1s 起步 ×2 封顶 15s；成功后归零。
+        // 修复：素材根缺失（model=0）时原实现每秒无限重试刷爆日志。
+        _startRetryCount = MIN(_startRetryCount + 1, 4);
+        NSTimeInterval delay = MIN((NSTimeInterval)(1 << (_startRetryCount - 1)), 15.0);
+        PDInitLog(@"start: ensureWindow failed (%@), retry #%d in %.0fs",
+                  _lastError ?: @"?", (int)_startRetryCount, delay);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             [PDOverlayShared() start];
         });
         return;
     }
+    _startRetryCount = 0;
 
     // 4) 监听器
     if (!_orientationMonitor) {
@@ -1187,8 +1195,10 @@ static BOOL PDIsDeviceLocked(void) {
 ///   0x9084 → [pet setBubblePositionHandler:] void (^)(CGPoint)
 - (void)ensureChat {
     if (self.chatController) {                          // 0x84b0 ldr [x0,#ivar]; cbnz → 0x84d0 返回
+        PDDiag(@"ensureChat: reuse existing");
         return;
     }
+    PDDiag(@"ensureChat: creating (root=%@)", self.root ? NSStringFromClass([self.root class]) : @"nil");
     PDRootController *root = self.root;                 // 0x8518 ldr x19
     if (root == nil) {                                  // 0x851c cbz x19, 0x8b24（返回）
         return;
@@ -1298,6 +1308,9 @@ static BOOL PDIsDeviceLocked(void) {
     chat.view.autoresizingMask = 18;                    // 0x8a00 w2=0x12 = FlexibleWidth|FlexibleHeight
     [root.view addSubview:chat.view];                   // 0x8a14
     [chat didMoveToParentViewController:root];          // 0x8a24
+    PDDiag(@"ensureChat: created OK view=%@ frame=%@",
+           [[chat view] class] ? NSStringFromClass([[chat view] class]) : @"nil",
+           NSStringFromCGRect([[chat view] frame]));
 
     // 0x8a34–0x8b44：objc_destroyWeak ×10（9 个块 + init 块）
 }
@@ -1305,11 +1318,15 @@ static BOOL PDIsDeviceLocked(void) {
 - (void)showChat {
     // build.069：由可见交互触发，不再使用会误报的锁屏门。
     if (!self.root || self.root.presentedViewController) {
+        PDDiag(@"showChat SKIP: root=%@ presented=%@", self.root ? NSStringFromClass([self.root class]) : @"nil",
+               self.root.presentedViewController ?: @"none");
         return;
     }
+    PDDiag(@"showChat: opening chatController=%@", self.chatController ? @"reuse" : @"create");
     [self hideHoverButtons];
     [self ensureChat];
     [self.chatController showComposer];
+    PDDiag(@"showChat: showComposer returned (chatController=%@)", self.chatController ?: @"NIL");
 }
 
 - (void)showVoiceInput {
@@ -1690,6 +1707,7 @@ static BOOL PDIsDeviceLocked(void) {
 
 /// Observed 0xc3c8（0x228 字节 / 138 条）：外部命令串的总分发。
 - (void)performCommand:(id)command {
+    PDDiag(@"performCommand: %@", command);   /* [Chenlin8023] 手势→命令探针 */
     if ([command isEqual:@"dataMaintenance"]) {                          // 0xc3ec-0xc3fc @fb5b0
         // 0xc400-0xc418：CFPreferencesCopyAppValue(CFSTR("DataMaintenanceRequest") @0xfb5d0,
         //                                           CFSTR("com.susudear.petdfyprefs") @0xf9bb8)
