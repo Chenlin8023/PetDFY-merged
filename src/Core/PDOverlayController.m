@@ -1060,6 +1060,14 @@ static BOOL PDInstallCombinedArchive(void) {
                    ([tables isKindOfClass:[NSDictionary class]] ? 1 : 0),
                    (unsigned long)([models isKindOfClass:[NSDictionary class]] ? [models count] : 0),
                    [s loadedAppearance] ?: @"nil");
+            /* 素材包配套性：1.2.1 的绘制路径要 feat{eyes:lidFit/rimFit} 与
+               happy_eyeL / up_eyeL / neutral_mouth 这类贴图；只给 models/tables 的
+               那一版（Pal-AI-Lab 上游）能画出身体但画不出五官。
+               deb 内 asset-spec.json 登记的是 PetDFY-assets-2fe80e3eb2385c84.zip
+               （16,044,995 B / sha256 204fdc04…），对不上就直说。 */
+            if (![model[@"feat"] isKindOfClass:[NSDictionary class]]) {
+                PDDiag(@"[selfcheck] 素材包不配套：缺 feat 段（当前是 models/tables schema）→ 无表情/部分装扮缺失；请换回 asset-spec.json 登记的那份资产包");
+            }
             CGPathRef ip = [renderer interactionPath];
             PDDiag(@"[selfcheck] interactionPath=%s maskPath=%s",
                    (ip && !CGPathIsEmpty(ip)) ? "ok" : "empty",

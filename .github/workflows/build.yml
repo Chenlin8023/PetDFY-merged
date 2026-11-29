@@ -26,7 +26,10 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
 
       - name: Contract gates (nil literal / immutable write / constant sprite name)
-        run: python3 tools/check_contracts.py
+        run: |
+          set -euo pipefail
+          python3 tools/check_contracts.py
+          python3 tools/check_layers.py .
 
       - name: Setup Theos
         run: |
