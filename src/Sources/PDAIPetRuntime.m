@@ -37,6 +37,7 @@ static BOOL gPDMotionSwapping = NO;
 #import "PDAIAlarms.h"
 #import "WNMotion.h"
 #import "PDPreferences.h"
+#import "PDBoot.h"
 #import <UIKit/UIKit.h>
 
 @interface PDAIPetRuntime ()
@@ -77,6 +78,46 @@ static BOOL PDBoolArgument(id value) {
     // 闹钟持久化文件
     NSString *alarmPath = [dir stringByAppendingPathComponent:@"alarms.json"];
     _alarms = [[PDAIAlarms alloc] initWithFile:alarmPath];
+
+    /* 会话服务层（对应二进制 0x3cb10 段）
+     *
+     * 证据：原版 initWithDataDirectory: 里 +[PDChatService alloc] →
+     *   -initWithDataDirectory:sessionConfiguration:，随后 ldr/str 成对写
+     *   self+0x10，而 +0x10 正是 _service 的 ivar 偏移。
+     * 恢复版此前漏了整段 → _service 恒为 nil：
+     *   -sendText:images: → [[self service] enqueueUserText:...] 是 nil 消息，
+     *   整条对话链静默丢掉，对话框"发了没反应"。
+     *
+     * 用 -init 而不是手拼参数：PDChatService -init 的注释（0x28888）已确认它
+     * 就是 initWithDataDirectory:PDDataPath() + ephemeralSessionConfiguration
+     * 的尾调用，和二进制这一段的入参一致，且能拿到 RootHide 下正确的数据根。
+     *
+     * 三个回调的绑定判据：属性名与运行时同名方法一一对应
+     *   stateProvider        → -state（返回可见性/动作/表情快照）
+     *   toolHandler          → -executeTool:arguments:completion:（AI 工具入口）
+     *   interruptionHandler  → -interrupt
+     * 未绑定的 deviceToolHandler / historyClearedHandler 保持原状（不猜）。
+     */
+    _service = [[PDChatService alloc] init];
+
+    __weak PDAIPetRuntime *weakRuntime = self;
+    _service.stateProvider = ^id {
+        PDAIPetRuntime *s = weakRuntime;
+        return s ? [s state] : nil;
+    };
+    _service.toolHandler = ^(NSString *tool, NSDictionary *arguments, void (^done)(id, NSError *)) {
+        PDAIPetRuntime *s = weakRuntime;
+        if (s == nil) {
+            if (done) done(nil, nil);
+            return;
+        }
+        [s executeTool:tool arguments:arguments completion:done];
+    };
+    _service.interruptionHandler = ^{
+        [weakRuntime interrupt];
+    };
+    PDInitLog(@"[runtime] chat service ready: %@ configured=%d",
+              NSStringFromClass([_service class]), (int)[_service isConfigured]);
 
     // 设备工具
     _deviceTools = [PDDeviceTools new];

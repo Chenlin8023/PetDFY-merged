@@ -1295,6 +1295,22 @@ static BOOL PDIsDeviceLocked(void) {
         return [[s ai] effectiveSound];                 // 0x9064
     }];
 
+    /* 会话回合状态 → 对话框忙态。
+     *
+     * 依据：PDChatController 的 -setTurnBusy:error: 是唯一会把
+     * "没连上：…" 提示塞进 enqueuePresentation: 的入口，而它需要一个
+     * (BOOL, NSError*) 的驱动源；PDChatService 上正好有同签名的
+     * turnStateHandler 属性。原版把这两端接起来，恢复版此前的链路是断的
+     * （service 恒 nil → 发送后无回合状态 → 对话框没有任何反应）。
+     *
+     * 判定：Inferred（两端签名一一对应，调用方唯一）。若实机出现"发送后
+     * 无提示"，先看 diag 里有没有 [chat] turn busy 行。 */
+    __weak PDChatController *weakChat = chat;
+    id chatService = [[self ai] service];
+    [chatService setTurnStateHandler:^(BOOL busy, NSError *error) {
+        [weakChat setTurnBusy:busy error:error];
+    }];
+
     [self.pet setBubblePositionHandler:^(CGPoint position) {        // 0x8840 块 0x9084
         PDOverlayController *s = PDOverlayShared();
         if (s == nil) {
