@@ -93,6 +93,8 @@ Maintainer: Chenlin8023
 Author: 大肥鱼〇V〇（原作） / Chenlin8023（增强）
 Section: Tweaks
 Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)
+Replaces: com.rein.petdfyvoice, com.ojbkclub.petdfy, com.chenlin8023.petdfy.full
+Conflicts: com.rein.petdfyvoice, com.ojbkclub.petdfy, com.chenlin8023.petdfy.full
 Icon: https://repo.susubaby.cn/icons/PetDFY.png
 Installed-Size: $(du -sk "$WORK/root" | awk '{print $1}')
 CTRL

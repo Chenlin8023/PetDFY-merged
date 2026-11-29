@@ -7,3 +7,5 @@ Maintainer: hf805864818
 Author: 屿哥精选（原作） / 逆向重建
 Section: Tweaks
 Depends: mobilesubstrate | ellekit | libhooker, preferenceloader, firmware (>= 16.0)
+Replaces: com.rein.petdfyvoice, com.chenlin8023.petdfy.full, com.chenlin8023.petdfy.fullmod
+Conflicts: com.rein.petdfyvoice, com.chenlin8023.petdfy.full, com.chenlin8023.petdfy.fullmod
