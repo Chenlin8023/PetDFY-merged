@@ -554,8 +554,11 @@ static void PDFYPhotoToggleHistory(PDChatController *chat) {
             style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"reloadData")];
         [vc navigationItem].leftBarButtonItem =
             [[UIBarButtonItem alloc] initWithTitle:@"关闭"
-            style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"PDFYHistoryClose")];
+            style:UIBarButtonItemStylePlain target:kPickerDelegate
+            action:NSSelectorFromString(@"PDFYHistoryClose")];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        [nav setNavigationBarTranslucent:NO];
+        [vc.view setBackgroundColor:[UIColor systemBackgroundColor]];
         [nav.view setTag:9529];
         nav.view.frame = [[chat view] bounds];
         nav.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -570,25 +573,6 @@ static void PDFYPhotoToggleHistory(PDChatController *chat) {
         PDPhotoLog(@"history panel opened (inline)");
     } @catch (NSException *e) {
         PDPhotoLog(@"history toggle exception: %@", e.reason);
-    }
-}
-
-/* 气泡常驻：scheduleDismiss 延长（原版按剩余字数/speed 自动关聊天面板） */
-static IMP orig_scheduleDismiss = NULL;
-
-static void hooked_scheduleDismiss(id self, SEL _cmd) {
-    ((void (*)(id, SEL))orig_scheduleDismiss)(self, _cmd);
-    @try {
-        id timer = [self valueForKey:@"dismissTimer"];
-        if ([timer isKindOfClass:[NSTimer class]]) {
-            NSTimer *t = (NSTimer *)timer;
-            NSTimeInterval left = [t fireDate].timeIntervalSinceNow;
-            if (left > 0 && left < 120.0) {
-                [t setFireDate:[NSDate dateWithTimeIntervalSinceNow:120.0]];
-            }
-        }
-    } @catch (NSException *e) {
-        PDPhotoLog(@"dismiss hook exception: %@", e.reason);
     }
 }
 
@@ -741,12 +725,12 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
         /* [Chenlin8023] 按钮放进「内层输入框 ↔ 外层气泡」之间的 22.5u 空隙带：
            inputFrame 底边以下、气泡底边以上，任何尺寸下都不与输入框重叠 */
         CGRect frameRect = [[self inputFrame] frame];
-        CGFloat bandY = CGRectGetMaxY(frameRect) + 0.5 * unit;
-        CGFloat bandH = 21.0 * unit;
+        CGFloat bandY = CGRectGetMaxY(frameRect);
+        CGFloat bandH = 18.0 * unit;
         [btn setFrame:CGRectMake(18.0 * unit, bandY, bandH, bandH)];
         UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
         if (hist2) {
-            [hist2 setFrame:CGRectMake(42.0 * unit, bandY, bandH, bandH)];
+            [hist2 setFrame:CGRectMake(40.0 * unit, bandY, bandH, bandH)];
         }
     } @catch (NSException *e) {
         PDPhotoLog(@"layout hook exception: %@", e.reason);
@@ -779,15 +763,8 @@ static void PDFYPhotoInit(void) {
                     return;
                 }
                 orig_layoutBubbles = method_setImplementation(m, (IMP)hooked_layoutBubbles);
-                /* [Chenlin8023] 气泡常驻：scheduleDismiss 后重置延时到 120s */
-                {
-                    SEL sd = NSSelectorFromString(@"scheduleDismiss");
-                    Method sm = class_getInstanceMethod(kChatClass, sd);
-                    if (sm) {
-                        orig_scheduleDismiss = method_setImplementation(sm, (IMP)hooked_scheduleDismiss);
-                        PDPhotoLog(@"scheduleDismiss hook installed (120s keep)");
-                    }
-                }
+                /* [Chenlin8023] scheduleDismiss 不再 hook：其 timer block 同时驱动
+                   面板关闭与拍间节奏，强延会造成回复推进卡死（实测）。回退原版节奏。 */
 #ifdef PDFY_MOD
                 SEL presSel = NSSelectorFromString(@"enqueuePresentation:");
                 Method pm = class_getInstanceMethod(kChatClass, presSel);
