@@ -62,7 +62,7 @@ else
 fi
 
 echo "== 2. 终审断言：原版二进制未被触碰 =="
-DYN="root/Library/MobileSubstrate/DynamicLibraries/PetDFY.dylib"
+DYN="$WORK/root/Library/MobileSubstrate/DynamicLibraries/PetDFY.dylib"
 ORIG_SHA=$(sha256sum "$DYN" | awk '{print $1}')
 if [ "$ORIG_SHA" != "d87edd09af3ef1caaecfe22193b4ae61cc91bdfa7a189ee56bcccee27e2f8a42" ]; then
     echo "原版 PetDFY.dylib 哈希异常：$ORIG_SHA" >&2
@@ -71,7 +71,7 @@ fi
 echo "  PetDFY.dylib d87edd09… OK（原版逐字节）"
 
 echo "== 3. 叠加 hook =="
-DL="root/Library/MobileSubstrate/DynamicLibraries"
+DL="$WORK/root/Library/MobileSubstrate/DynamicLibraries"
 cp -f "$VOICE_DYLIB" "$DL/VoiceEnhance.dylib"
 cp -f "$VOICE_PLIST" "$DL/VoiceEnhance.plist"
 cp -f "$PHOTO_DYLIB" "$DL/PDFYPhoto.dylib"
@@ -79,7 +79,7 @@ cp -f "$PHOTO_PLIST" "$DL/PDFYPhoto.plist"
 chmod 0755 "$DL/VoiceEnhance.dylib" "$DL/PDFYPhoto.dylib"
 
 echo "== 4. 文案（Provider.plist） =="
-cp -f "$PROVIDER_PLIST" "root/Library/PreferenceBundles/PetDFYPrefs.bundle/Provider.plist"
+cp -f "$PROVIDER_PLIST" "$WORK/root/Library/PreferenceBundles/PetDFYPrefs.bundle/Provider.plist"
 
 echo "== 5. control 改名 =="
 cat > "$WORK/root/DEBIAN/control" <<CTRL
