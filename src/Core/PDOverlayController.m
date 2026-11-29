@@ -1414,6 +1414,11 @@ static BOOL PDIsDeviceLocked(void) {
         if (s == nil) {
             return;
         }
+        /* 发送链第二跳探针：确认 ai 是否装配、文本是否真的到这一层。 */
+        PDDiag(@"[send] overlay -> ai=%@ text=%lu images=%lu service=%@",
+               [s ai] ? @"ok" : @"nil", (unsigned long)text.length,
+               (unsigned long)[images count],
+               ([s ai] && [[s ai] service]) ? @"ok" : @"nil");
         [[s ai] sendText:text images:images ?: @[]];    // 0x8f1c（x2=text, x3=images）
     }];
 

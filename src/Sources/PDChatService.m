@@ -30,6 +30,7 @@
 
 #import "PDChatService.h"
 #import "PDAIMemory.h"
+#import "PDDiag.h"        /* PDDiagLog：发送链探针 */
 #import "PDPreferences.h"
 #import <Foundation/Foundation.h>
 
@@ -542,6 +543,11 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
 ///   0x280c4 storageQueue → 0x2811c dispatch_async（异步落盘）
 ///   0x28148 enqueueEvent:wake:preempt:（唤醒 + 不抢占）
 - (void)enqueueUserText:(NSString *)text images:(NSArray *)images {
+    /* 发送链第三跳探针：服务层是否被调用、图片开关是否放行。 */
+    PDDiagLog(@"[send] service enqueue len=%lu images=%lu maintain=%d configured=%d",
+              (unsigned long)([text isKindOfClass:[NSString class]] ? text.length : 0),
+              (unsigned long)([images isKindOfClass:[NSArray class]] ? images.count : 0),
+              (int)[self maintainingData], (int)[self isConfigured]);
     if ([self maintainingData]) {
         [self cancel];
     }

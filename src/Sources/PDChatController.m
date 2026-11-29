@@ -697,9 +697,17 @@ static inline double PDClampD(double v, double lo, double hi) {
                       [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray *images = [_composer images];
 
-    if (text.length == 0 && [images count] == 0) return;
-    if ([[self composer] markedTextRange]) return;      // 输入法还在组合，不发送
-    if ([self closed]) return;
+    /* 发送链探针：send 全程静默，无法判断卡在哪一道闸。
+     * 这四行落盘后可直接定位：文本为空 / 输入法未提交 / 已关闭 / 没有 sendHandler。 */
+    PDDiagLog(@"[send] len=%lu images=%lu marked=%d closed=%d handler=%@ composer=%@",
+              (unsigned long)text.length, (unsigned long)[images count],
+              (int)([[self composer] markedTextRange] != nil), (int)[self closed],
+              [self sendHandler] ? @"yes" : @"nil",
+              [self composer] ? NSStringFromClass([[self composer] class]) : @"nil");
+
+    if (text.length == 0 && [images count] == 0) { PDDiagLog(@"[send] bail: empty"); return; }
+    if ([[self composer] markedTextRange]) { PDDiagLog(@"[send] bail: marked text"); return; }
+    if ([self closed]) { PDDiagLog(@"[send] bail: closed"); return; }
 
     if ([[[self current] objectForKey:@"kind"] isEqual:@"ask"]) {
         [self submitAnswer:0 text:text dismissed:NO];
