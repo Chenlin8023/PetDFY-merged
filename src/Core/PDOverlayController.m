@@ -38,17 +38,30 @@ static BOOL  sPDPetCustomPos = NO;
 static CGPoint sPDPetCenter = {0, 0};
 
 // [build.053] 启动/建窗/可见性诊断：写到 Filza 可读的 Media 目录。
-// 只在状态变化或失败点写，避免每秒刷盘。
+// [build.38] 实机 diag 只能保住 ~12 秒：updateVisibility 每秒打 6 行，
+// 64KB 上限被瞬间填满后整文件被清空，真正的失败点反而丢了。
+// 这里做「连续重复行合并」：同一条文本 5 秒内只落盘一次（状态变化仍会立刻记），
+// 并把上限抬到 256KB。判读方式见 docs/13。
 static void PDDiag(NSString *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    static NSString *sPDLastLine = nil;
+    static NSTimeInterval sPDLastAt = 0;
+    if (sPDLastLine && [line isEqualToString:sPDLastLine] && now - sPDLastAt < 5.0) {
+        return;
+    }
+    sPDLastLine = [line copy];
+    sPDLastAt = now;
+
     NSString *path = @"/var/mobile/Media/petdfy-diag.txt";
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
     NSDictionary *attrs = [fm attributesOfItemAtPath:path error:NULL];
-    if ([attrs fileSize] > 65536) [[NSData data] writeToFile:path atomically:YES];
+    if ([attrs fileSize] > 262144) [[NSData data] writeToFile:path atomically:YES];
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
     [handle seekToEndOfFile];
     [handle writeData:[[NSString stringWithFormat:@"[%@] %@\n", [NSDate date], line]
@@ -151,6 +164,25 @@ static void PDOverlayPrefsChanged(CFNotificationCenterRef center,
     if (!self) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [PDOverlayShared() reloadEditableAppearance];
+    });
+}
+
+/// 命令通道回调（"com.susudear.petdfy/command"）。
+/// 载荷不在 userInfo 里，而是投递方先写进偏好域 com.susudear.petdfyprefs 的
+/// "Command" 键（prefs-src/PDRootListController.m -sendCommand:）。
+static void PDOverlayCommandPosted(CFNotificationCenterRef center,
+                                   void *observer,
+                                   CFNotificationName name,
+                                   const void *object,
+                                   CFDictionaryRef userInfo) {
+    NSString *command = (__bridge_transfer NSString *)CFPreferencesCopyAppValue(
+        CFSTR("Command"), CFSTR("com.susudear.petdfyprefs"));
+    if (![command isKindOfClass:[NSString class]] || command.length == 0) return;
+    NSString *payload = [command copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PDOverlayController *strong = PDOverlayShared();
+        if (!strong) return;
+        [strong performCommand:payload];
     });
 }
 
@@ -489,6 +521,21 @@ static BOOL PDInstallCombinedArchive(void) {
                                     NULL,
                                     CFNotificationSuspensionBehaviorDeliverImmediately);
 
+    /* 命令通道（设置面板「打开大鲸鱼对话」/ 快捷指令 / 脚本都走这里）
+     *
+     * 对端实现（prefs-src/PDRootListController.m:446 sendCommand:）：
+     *   CFPreferencesSetAppValue(CFSTR("Command"), value, "com.susudear.petdfyprefs")
+     *   → CFNotificationCenterPostNotification("com.susudear.petdfy/command")
+     * 收端在此：读回 Command 串 → performCommand:。
+     * 恢复版此前**完全没订阅**这个通知，所以设置面板那颗按钮点了没反应
+     * （日志里连 performCommand: 都没有）。 */
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    (__bridge const void *)(self),
+                                    PDOverlayCommandPosted,
+                                    CFSTR("com.susudear.petdfy/command"),
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+
     _started = YES;
     _pendingEntrance = YES;
     PDInitLog(@"start: window OK, entering extension layer");
@@ -586,6 +633,10 @@ static BOOL PDInstallCombinedArchive(void) {
     CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                                        (__bridge const void *)(self),
                                        CFSTR("com.susudear.petdfyprefs/saved"),
+                                       NULL);
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                       (__bridge const void *)(self),
+                                       CFSTR("com.susudear.petdfy/command"),
                                        NULL);
 }
 
@@ -963,8 +1014,57 @@ static BOOL PDInstallCombinedArchive(void) {
     [[[self pet] renderer] setPlaying:YES];
     [[PDSoundPlayer sharedPlayer] setVisible:YES];         // 0xab00
     if (!self.ai || [self.ai effectiveSound]) [[PDSoundPlayer sharedPlayer] unlock];
-    PDDiag(@"show step13: visible running soundEnabled=%d unlocked=%d",
-           [[PDSoundPlayer sharedPlayer] enabled], [[PDSoundPlayer sharedPlayer] unlocked]);
+
+    /* 只在「从不可见变可见」时打一行，避免 1Hz 刷盘把 diag 冲掉（实机 diag 只能
+       保住 ~12 秒，就是这串 logged-by-second 造成的）。 */
+    static BOOL sPDLoggedVisible = NO;
+    if (!sPDLoggedVisible || wasHidden || pending) {
+        sPDLoggedVisible = YES;
+        PDDiag(@"show step13: visible running soundEnabled=%d unlocked=%d wasHidden=%d pending=%d",
+               [[PDSoundPlayer sharedPlayer] enabled], [[PDSoundPlayer sharedPlayer] unlocked],
+               (int)wasHidden, (int)pending);
+    }
+
+    /* 一次性自检：把「渲染/交互/对话框」三条链的关键对象状态钉进 diag，
+       实机只需一轮就能定位断点。见 docs/13 判读表。 */
+    static BOOL sPDSelfChecked = NO;
+    if (!sPDSelfChecked) {
+        sPDSelfChecked = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            PDOverlayController *s = PDOverlayShared();
+            if (!s) return;
+            id pet = [s pet];
+            id renderer = [pet renderer];
+            id rig = [renderer liveRig];
+            id motion = [rig motion];
+            NSDictionary *model = [rig sourceModel];
+            id tables = [model isKindOfClass:[NSDictionary class]] ? model[@"tables"] : nil;
+            id models = [model isKindOfClass:[NSDictionary class]] ? model[@"models"] : nil;
+            PDDiag(@"[selfcheck] pet=%@ renderer=%@ rig=%@ motion=%@ playing=%d paused=%d",
+                   pet ? @"ok" : @"nil", renderer ? @"ok" : @"nil", rig ? @"ok" : @"nil",
+                   motion ? @"ok" : @"nil",
+                   (int)[renderer playing], (int)[pet isPaused]);
+            id models = [model isKindOfClass:[NSDictionary class]] ? model[@"models"] : nil;
+            PDDiag(@"[selfcheck] model keys=feat:%d tables:%d models:%lu outfit=%@",
+                   ([model[@"feat"] isKindOfClass:[NSDictionary class]] ? 1 : 0),
+                   ([tables isKindOfClass:[NSDictionary class]] ? 1 : 0),
+                   (unsigned long)([models isKindOfClass:[NSDictionary class]] ? [models count] : 0),
+                   [s loadedAppearance] ?: @"nil");
+            CGPathRef ip = [renderer interactionPath];
+            PDDiag(@"[selfcheck] interactionPath=%s maskPath=%s",
+                   (ip && !CGPathIsEmpty(ip)) ? "ok" : "empty",
+                   ([pet interactionMask].path ? "ok" : "nil"));
+            PDChatController *chat = [s chatController];
+            PDDiag(@"[selfcheck] chat=%@ view=%@ superview=%@ window=%d inputBubble=%@",
+                   chat ? @"ok" : @"nil",
+                   chat ? NSStringFromCGRect([[chat view] frame]) : @"-",
+                   chat ? NSStringFromClass([[[chat view] superview] class]) : @"-",
+                   (int)([[chat view] window] != nil),
+                   chat ? NSStringFromCGRect([[chat inputBubble] frame]) : @"-");
+        });
+    }
+
 
     } @catch (NSException *e) {
         PDDiag(@"updateVisibility exception: %@ - %@", e.name, e.reason);
@@ -1357,6 +1457,31 @@ static BOOL PDIsDeviceLocked(void) {
     [self hideHoverButtons];
     [self ensureChat];
     [self.chatController showComposer];
+
+    /* 对话框必须真的在层级里、有非零 frame、在最上层。
+     * 实机症状「双击/按钮都进 showComposer 但屏幕没东西」只有三种可能：
+     *   view 不在 window 里 / frame 是零 / 被别的子视图盖住。
+     * 这里逐项兜底并把结果钉进 diag，一次就能区分。 */
+    UIView *rootView = [[self root] view];
+    UIView *chatView = [[self chatController] view];
+    if (chatView && rootView) {
+        if (!CGRectEqualToRect(chatView.frame, rootView.bounds)) {
+            chatView.frame = rootView.bounds;
+        }
+        [rootView bringSubviewToFront:chatView];
+        [chatView setNeedsLayout];
+        [chatView layoutIfNeeded];
+        PDInitLog(@"showChat: chatView frame=%@ hidden=%d alpha=%.2f window=%d super=%@",
+                  NSStringFromCGRect(chatView.frame), (int)chatView.hidden, (double)chatView.alpha,
+                  (int)(chatView.window != nil),
+                  NSStringFromClass([chatView.superview class]) ?: @"nil");
+        PDInitLog(@"showChat: inputBubble=%@ replyBubble=%@ view.bounds=%@",
+                  NSStringFromCGRect([[self.chatController inputBubble] frame]),
+                  NSStringFromCGRect([[self.chatController replyBubble] frame]),
+                  NSStringFromCGRect(chatView.bounds));
+    } else {
+        PDInitLog(@"showChat: chatView=%@ rootView=%@", chatView ? @"ok" : @"nil", rootView ? @"ok" : @"nil");
+    }
     PDDiag(@"showChat: showComposer returned (chatController=%@)", self.chatController ?: @"NIL");
 }
 
