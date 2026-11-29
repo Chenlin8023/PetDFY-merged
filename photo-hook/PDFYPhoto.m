@@ -338,6 +338,8 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
 
 
 /* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
+static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat);
+
 static void PDFYPhotoButtonTapped(UIButton *button) {
     @try {
     id responder = [button nextResponder];
