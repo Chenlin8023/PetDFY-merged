@@ -339,7 +339,7 @@ static void PDFYPhotoOpenPicker(PDChatController *chat) {
 
 /* [Chenlin8023] 📷 点开 = 三项菜单：相册选图 / 导入文件 / 取消（对齐 dsh-go 附件入口模式） */
 static void PDFYPhotoImportFilesFromPasteboard(PDChatController *chat);
-static void PDFYPhotoOpenImportsDir(PDChatController *chat, NSString *root);
+static void PDFYPhotoCopyImportsPath(PDChatController *chat, NSString *root);
 
 static void PDFYPhotoButtonTapped(UIButton *button) {
     @try {
@@ -363,13 +363,13 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         PDFYPhotoImportFilesFromPasteboard(chat);
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"打开导入目录" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+    [sheet addAction:[UIAlertAction actionWithTitle:@"复制导入目录路径" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         NSString *root = PDFYPhotoWorkspaceRoot();
         if (!root) {
             if (kPickerDelegate) [kPickerDelegate alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
             return;
         }
-        PDFYPhotoOpenImportsDir(chat, root);
+        PDFYPhotoCopyImportsPath(chat, root);
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [chat presentViewController:sheet animated:YES completion:nil];
@@ -503,15 +503,21 @@ static NSArray *PDFYPhotoServiceHistory(void) {
         if (![content isKindOfClass:[NSString class]]) content = [content description] ?: @"";
         NSString *text = content;
         if ([text length] > 400) text = [[text substringToIndex:400] stringByAppendingString:@"…"];
-        NSString *tag = [role isEqualToString:@"user"] ? @"🧑" : @"🐟";
+        NSString *tag = [role isEqualToString:@"user"] ? @"我：" : @"鱼：";
         [rows addObject:[NSString stringWithFormat:@"%@ %@", tag, text]];
     }
     self.rowTexts = rows;
-    [self.tableView reloadData];
-    if ([rows count]) {
+
+    /* 只在用户位于底部附近时才自动滚底（翻历史时不被打断） */
+    UITableView *tv = self.tableView;
+    CGFloat bottomDist = [tv contentSize].height - [tv contentOffset].y - [tv bounds].size.height;
+    BOOL nearBottom = bottomDist < 80.0;
+    [tv reloadData];
+    self.title = [NSString stringWithFormat:@"对话记录 · %@", PDFYPhotoServiceBusy()];
+    if (nearBottom && [rows count]) {
         NSIndexPath *last = [NSIndexPath indexPathForRow:([rows count] - 1) inSection:0];
-        [self.tableView scrollToRowAtIndexPath:last
-                              atScrollPosition:UITableViewScrollPositionBottom animated:NO];
+        [tv scrollToRowAtIndexPath:last
+                  atScrollPosition:UITableViewScrollPositionBottom animated:NO];
     }
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section {
@@ -522,9 +528,14 @@ static NSArray *PDFYPhotoServiceHistory(void) {
     UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:ident];
     if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                              reuseIdentifier:ident];
+    NSString *text = [self.rowTexts objectAtIndexedSubscript:(NSUInteger)ip.row];
+    BOOL isUser = [text hasPrefix:@"我："];
     cell.textLabel.numberOfLines = 0;
     cell.textLabel.font = [UIFont systemFontOfSize:13];
-    cell.textLabel.text = [self.rowTexts objectAtIndexedSubscript:(NSUInteger)ip.row];
+    cell.textLabel.text = text;
+    cell.backgroundColor = isUser
+        ? [UIColor colorWithWhite:0.92 alpha:1.0]
+        : [UIColor colorWithRed:0.87 green:0.93 blue:1.0 alpha:1.0];
     return cell;
 }
 @end
@@ -534,12 +545,9 @@ static void PDFYPhotoOpenHistory(void) {
     @try {
         PDFYHistoryViewController *vc = [[PDFYHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
         [vc setTitle:@"对话记录"];
-        UIBarButtonItem *refresh = [[UIBarButtonItem alloc] initWithTitle:@"刷新"
+        [vc navigationItem].rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"刷新"
             style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"reloadData")];
-        UIBarButtonItem *busy = [[UIBarButtonItem alloc] initWithTitle:PDFYPhotoServiceBusy()
-            style:UIBarButtonItemStylePlain target:nil action:NULL];
-        [vc navigationItem].rightBarButtonItem = refresh;
-        [vc navigationItem].leftBarButtonItem = busy;
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
         nav.modalPresentationStyle = UIModalPresentationFormSheet;
         // 从聊天控制器present（沿响应链找）
@@ -588,33 +596,20 @@ static void PDFYHistoryButtonImp(UIButton *self, SEL _cmd) {
     PDFYPhotoOpenHistory();
 }
 
-/* [Chenlin8023] 打开导入目录：用 LSApplicationWorkspace 拉起 Filza（文件放进 imports/） */
-static void PDFYPhotoOpenImportsDir(PDChatController *chat, NSString *root) {
+/* [Chenlin8023] 导入目录：复制路径到剪贴板（Filza 地址栏粘贴直达）。
+   不做拉起 Filza——openApplicationWithBundleID 同步 XPC 会卡主线程且无法带路径。 */
+static void PDFYPhotoCopyImportsPath(PDChatController *chat, NSString *root) {
     NSString *dir = [root stringByAppendingPathComponent:@"imports"];
     [[NSFileManager defaultManager] createDirectoryAtPath:dir
                               withIntermediateDirectories:YES attributes:nil error:NULL];
-    BOOL opened = NO;
-    @try {
-        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-        if (wsCls) {
-            id ws = ((id (*)(id, SEL))objc_msgSend)(wsCls, NSSelectorFromString(@"defaultWorkspace"));
-            SEL open = NSSelectorFromString(@"openApplicationWithBundleID:");
-            if (ws && [ws respondsToSelector:open]) {
-                opened = (BOOL)((BOOL (*)(id, SEL, id))objc_msgSend)(ws, open,
-                                                                     @"com.tigisoftware.Filza");
-            }
-        }
-    } @catch (NSException *e) {
-        PDPhotoLog(@"open filza exception: %@", e.reason);
-    }
+    [UIPasteboard generalPasteboard].string = dir;
     if (kPickerDelegate && chat) {
-        NSString *sep2 = [NSString stringWithFormat:@"%c", 10];
         [kPickerDelegate alertOnChat:chat
-                               title:opened ? @"已打开 Filza" : @"请手动打开 Filza"
+                               title:@"导入目录（路径已复制）"
                              message:[NSString stringWithFormat:
-                                      @"把文件放入：%@%@（imports/ 目录里的文件 AI 可用 read_file 读取）", dir, sep2]];
+                                      @"%@ 在 Filza 地址栏粘贴即可直达；把文件放进后，对大鲸鱼说「读一下 imports 里的文件」。", dir]];
     }
-    PDPhotoLog(@"open imports dir: %@ opened=%d", dir, opened);
+    PDPhotoLog(@"imports path copied: %@", dir);
 }
 
 #pragma mark - hook
@@ -737,9 +732,8 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
         [btn setFrame:CGRectMake(6.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
         UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
         if (hist2) {
-            UIButton *cb = [self closeButton];
-            CGFloat cbX = cb ? CGRectGetMinX([cb frame]) : ([bubble bounds].size.width - 30.0 * unit);
-            [hist2 setFrame:CGRectMake(MAX(2.0, cbX - 26.0 * unit), 5.0 * unit, 24.0 * unit, 24.0 * unit)];
+            /* 与 📷 并排（📷 在 6u，≡ 在 34u），远离右侧发送/关闭区 */
+            [hist2 setFrame:CGRectMake(34.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
         }
     } @catch (NSException *e) {
         PDPhotoLog(@"layout hook exception: %@", e.reason);
