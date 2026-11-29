@@ -85,7 +85,7 @@ echo "== 5. control 改名 =="
 cat > "$WORK/root/DEBIAN/control" <<CTRL
 Package: com.chenlin8023.petdfy.full
 Name: 大肥鱼·增强版（原版 + 相册选图 + 持续录音）
-Version: 1.2.1-2+full.$FULL_BUILD
+Version: 1.2.1-2+full.${FULL_BUILD}
 Architecture: iphoneos-arm64e
 Description: 原版 PetDFY 1.2.1 二进制逐字节未动；叠加相册选图（PHPicker，点 📋 左上角按钮）、语音持续录音（吞 VAD 自动断句）、高级协议使用说明。安装前卸载其他大肥鱼包。
 Maintainer: Chenlin8023
@@ -98,7 +98,7 @@ CTRL
 
 echo "== 6. 打包 =="
 mkdir -p packages
-OUT="packages/com.chenlin8023.petdfy.full_1.2.1-2+full.$FULL_BUILD_iphoneos-arm64e.deb"
+OUT="packages/com.chenlin8023.petdfy.full_1.2.1-2+full.${FULL_BUILD}_iphoneos-arm64e.deb"
 if command -v dpkg-deb >/dev/null 2>&1; then
     (cd "$WORK/root" && dpkg-deb -bZxz . "$OLDPWD/$OUT")
 else
