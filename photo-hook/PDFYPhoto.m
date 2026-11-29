@@ -229,6 +229,13 @@ static NSDictionary *PDPhotoNormalizeEntry(UIImage *image) {
     }
 }
 
+- (void)PDFYHistoryClose {
+    PDChatController *chat = self.chat;
+    UIView *panel = [[chat view] viewWithTag:9529];
+    [panel removeFromSuperview];
+    PDPhotoLog(@"history panel closed (bar)");
+}
+
 #pragma mark 文件导入（对齐 dsh-go：同名自动改名，落工作区 imports/）
 
 - (void)deliverFileURLs:(NSArray<NSURL *> *)urls toChat:(PDChatController *)chat {
@@ -360,17 +367,8 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
     [sheet addAction:[UIAlertAction actionWithTitle:@"相册选图" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         PDFYPhotoOpenPicker(chat);
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入文件" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        PDFYPhotoImportFilesFromPasteboard(chat);
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"复制导入目录路径" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        NSString *root = PDFYPhotoWorkspaceRoot();
-        if (!root) {
-            if (kPickerDelegate) [kPickerDelegate alertOnChat:chat title:@"无法导入" message:@"未找到记忆工作区。"];
-            return;
-        }
-        PDFYPhotoCopyImportsPath(chat, root);
-    }]];
+    /* 文件导入暂缓（剪贴板/DocumentPicker 在 SpringBoard 内均不可用），
+       相关函数留存待后续以工作区目录轮询方案重构 */
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [chat presentViewController:sheet animated:YES completion:nil];
     } @catch (NSException *e) {
@@ -540,35 +538,38 @@ static NSArray *PDFYPhotoServiceHistory(void) {
 }
 @end
 
-/* 记录面板入口：内嵌在 PDFYPhoto.m 里的轻量列表，顶部常驻"思考中/空闲"状态 */
-static void PDFYPhotoOpenHistory(void) {
+/* 记录面板：内嵌到聊天视图顶层（无模态蒙版），≡ 切换显隐；标题实时承载思考状态 */
+static void PDFYPhotoToggleHistory(PDChatController *chat) {
     @try {
+        UIView *existing = [[chat view] viewWithTag:9529];
+        if (existing) {
+            [existing removeFromSuperview];
+            PDPhotoLog(@"history panel closed");
+            return;
+        }
         PDFYHistoryViewController *vc = [[PDFYHistoryViewController alloc] initWithStyle:UITableViewStylePlain];
         [vc setTitle:@"对话记录"];
         [vc navigationItem].rightBarButtonItem =
             [[UIBarButtonItem alloc] initWithTitle:@"刷新"
             style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"reloadData")];
+        [vc navigationItem].leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+            style:UIBarButtonItemStylePlain target:vc action:NSSelectorFromString(@"PDFYHistoryClose")];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-        nav.modalPresentationStyle = UIModalPresentationFormSheet;
-        // 从聊天控制器present（沿响应链找）
-        Class overlayCls = NSClassFromString(@"PDOverlayController");
-        SEL shared = NSSelectorFromString(@"sharedController");
-        id overlay = ([overlayCls respondsToSelector:shared])
-                     ? ((id (*)(id, SEL))objc_msgSend)(overlayCls, shared) : nil;
-        id chat = [overlay valueForKey:@"chatController"];
-        if ([chat isKindOfClass:NSClassFromString(@"PDChatController")]) {
-            [chat presentViewController:nav animated:YES completion:^{
-                // 状态行 1 秒自刷（busy 变化可见）
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    // viewDidLoad 后持续刷新由用户点"刷新"驱动 + viewWillAppear
-                });
-            }];
-            PDPhotoLog(@"history panel opened");
-        } else {
-            PDPhotoLog(@"history: chat controller unavailable");
-        }
+        [nav.view setTag:9529];
+        nav.view.frame = [[chat view] bounds];
+        nav.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [[chat view] addSubview:nav.view];
+        [chat addChildViewController:vc];
+        [vc didMoveToParentViewController:chat];
+        /* 2s 自刷：思考状态与新增消息实时可见 */
+        __weak typeof(vc) w = vc;
+        vc.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(__unused NSTimer *t) {
+            [w reloadData];
+        }];
+        PDPhotoLog(@"history panel opened (inline)");
     } @catch (NSException *e) {
-        PDPhotoLog(@"history open exception: %@", e.reason);
+        PDPhotoLog(@"history toggle exception: %@", e.reason);
     }
 }
 
@@ -593,7 +594,15 @@ static void hooked_scheduleDismiss(id self, SEL _cmd) {
 
 /* [Chenlin8023] 对话记录面板入口 */
 static void PDFYHistoryButtonImp(UIButton *self, SEL _cmd) {
-    PDFYPhotoOpenHistory();
+    id responder = [self nextResponder];
+    while (responder && ![responder isKindOfClass:kChatClass]) {
+        responder = [responder nextResponder];
+    }
+    if (!responder) {
+        PDPhotoLog(@"history tap: chat controller not found");
+        return;
+    }
+    PDFYPhotoToggleHistory((PDChatController *)responder);
 }
 
 /* [Chenlin8023] 导入目录：复制路径到剪贴板（Filza 地址栏粘贴直达）。
@@ -729,11 +738,15 @@ static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
         }
 
         double unit = [self unit] > 0 ? [self unit] : 1.0;
-        [btn setFrame:CGRectMake(6.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
+        /* [Chenlin8023] 按钮放进「内层输入框 ↔ 外层气泡」之间的 22.5u 空隙带：
+           inputFrame 底边以下、气泡底边以上，任何尺寸下都不与输入框重叠 */
+        CGRect frameRect = [[self inputFrame] frame];
+        CGFloat bandY = CGRectGetMaxY(frameRect) + 0.5 * unit;
+        CGFloat bandH = 21.0 * unit;
+        [btn setFrame:CGRectMake(18.0 * unit, bandY, bandH, bandH)];
         UIButton *hist2 = (UIButton *)[bubble viewWithTag:9528];
         if (hist2) {
-            /* 与 📷 并排（📷 在 6u，≡ 在 34u），远离右侧发送/关闭区 */
-            [hist2 setFrame:CGRectMake(34.0 * unit, 5.0 * unit, 24.0 * unit, 24.0 * unit)];
+            [hist2 setFrame:CGRectMake(42.0 * unit, bandY, bandH, bandH)];
         }
     } @catch (NSException *e) {
         PDPhotoLog(@"layout hook exception: %@", e.reason);
