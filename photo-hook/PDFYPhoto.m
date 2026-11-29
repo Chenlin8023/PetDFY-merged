@@ -557,7 +557,7 @@ static void PDFYPhotoToggleHistory(PDChatController *chat) {
             style:UIBarButtonItemStylePlain target:kPickerDelegate
             action:NSSelectorFromString(@"PDFYHistoryClose")];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
-        [nav setNavigationBarTranslucent:NO];
+        [nav.navigationBar setTranslucent:NO];
         [vc.view setBackgroundColor:[UIColor systemBackgroundColor]];
         [nav.view setTag:9529];
         nav.view.frame = [[chat view] bounds];
