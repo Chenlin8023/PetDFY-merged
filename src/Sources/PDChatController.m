@@ -947,6 +947,31 @@ static inline double PDClampD(double v, double lo, double hi) {
 - (void)startVoiceInput {
     if ([self closed]) return;
 
+    /* 语音输入默认关闭。
+     *
+     * 两次实机崩溃都在这条链上：
+     *   · 2026-11-29 19:54  SIGBUS @ objc_retain ← PDChatService ← applyDictationText:
+     *   · 2026-11-29 20:06  SIGBUS @ objc_msgSend ← -[UIWindow safeAreaInsets] ← 渲染回调
+     * 后者发生在「把覆盖窗口切成 key window」之后：UIKit 在下一帧取窗口安全区时
+     * 撞到已被置空/释放的窗口。两条都不是 @try 能兜住的（SIGBUS 是内存访问错误）。
+     *
+     * 语音还依赖云端 ASR 配置，逆向本身也远未到位（PDCloudVoiceInput 一带吻合度很低）。
+     * 所以先整体关闭，留一个不重编就能打开的开关：
+     *     建 /var/mobile/Media/petdfy-voice-on → 重启桌面
+     *     （打开后仍可能崩，属于已知未修复项）
+     */
+    static BOOL sPDVoiceEnabled = NO;
+    static dispatch_once_t sPDVoiceOnce;
+    dispatch_once(&sPDVoiceOnce, ^{
+        sPDVoiceEnabled = [[NSFileManager defaultManager]
+                           fileExistsAtPath:@"/var/mobile/Media/petdfy-voice-on"];
+        PDDiagLog(@"[voice] 语音输入=%@（开关文件 /var/mobile/Media/petdfy-voice-on）",
+                  sPDVoiceEnabled ? @"ON" : @"OFF(默认)");
+    });
+    if (!sPDVoiceEnabled) {
+        return;
+    }
+
     /*
      * 【长期改造】语音输入改为 toggle：
      *   · 已在录音 → 本次触发当作「结束录音」（手动发送语义）
