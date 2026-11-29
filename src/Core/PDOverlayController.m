@@ -575,7 +575,15 @@ static BOOL PDInstallCombinedArchive(void) {
                 return;
             }
             [strong ensureChat];
-            [[strong chatController] enqueuePresentation:op];
+            /* 外部（运行时/服务）送来的 op 结构千变万化，一旦某处把字典当数组取下标
+             * 就会 unrecognized selector → SpringBoard 直接 abort（见 build.42 事故）。
+             * 展示层是"表现层"，不该有能力打死进程：这里兜住并落盘。 */
+            @try {
+                [[strong chatController] enqueuePresentation:op];
+            } @catch (NSException *e) {
+                PDDiag(@"[present] enqueuePresentation 异常 kind=%@ : %@ - %@",
+                       op[@"kind"] ?: @"?", e.name, e.reason);
+            }
             return;
         }
         // 非字典载荷：旧行为保留（外观刷新），避免丢事件

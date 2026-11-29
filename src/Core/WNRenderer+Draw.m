@@ -308,22 +308,42 @@ static void PDDrawDiag(NSString *fmt, ...) {
     BOOL isBackground = [name isEqual:@"__background"];
 
     id ops = nil;
-    if (isFace) {
-        ops = [[self painter] faceOperationsForRig:_liveRig];
-    } else if (isBackground) {
-        ops = [[self painter] shadowOperationsForRig:_liveRig];
+    /* 每帧都跑：面部素材 schema 与代码不匹配时（feat vs models/tables）任何一次
+     * 越界取下标都会变成 unrecognized selector → 进程 abort。表现层异常不该有
+     * 能力打死 SpringBoard，这里兜住并落盘一次。 */
+    @try {
+        if (isFace) {
+            ops = [[self painter] faceOperationsForRig:_liveRig];
+        } else if (isBackground) {
+            ops = [[self painter] shadowOperationsForRig:_liveRig];
+        }
+    } @catch (NSException *e) {
+        static BOOL sPDFaceOpsLogged = NO;
+        if (!sPDFaceOpsLogged) {
+            sPDFaceOpsLogged = YES;
+            PDInitLog(@"[face] faceOperationsForRig 异常: %@ - %@", e.name, e.reason);
+        }
+        ops = nil;
     }
 
     CGContextSaveGState(ctx);
     CGContextClearRect(ctx, CGRectMake(0, 0, rect.size.width, rect.size.height));   // 先清底
     CGContextTranslateCTM(ctx, -CGRectGetMinX(rect), -CGRectGetMinY(rect));          // 平移到局部原点
-    if (isBackground) {
-        [[self painter] paintShadowOperations:ops context:ctx];
-        [[self painter] paintOverlayForRig:_liveRig background:YES context:ctx];
-    } else if (isFace) {
-        [[self painter] paintFaceOperations:ops rig:_liveRig context:ctx];
-    } else {
-        [[self painter] paintOverlayForRig:_liveRig background:NO context:ctx];
+    @try {
+        if (isBackground) {
+            [[self painter] paintShadowOperations:ops context:ctx];
+            [[self painter] paintOverlayForRig:_liveRig background:YES context:ctx];
+        } else if (isFace) {
+            [[self painter] paintFaceOperations:ops rig:_liveRig context:ctx];
+        } else {
+            [[self painter] paintOverlayForRig:_liveRig background:NO context:ctx];
+        }
+    } @catch (NSException *e) {
+        static BOOL sPDFacePaintLogged = NO;
+        if (!sPDFacePaintLogged) {
+            sPDFacePaintLogged = YES;
+            PDInitLog(@"[face] paint 异常: %@ - %@", e.name, e.reason);
+        }
     }
     CGContextRestoreGState(ctx);
 
