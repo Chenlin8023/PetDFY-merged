@@ -268,6 +268,84 @@ static void PDFYPhotoButtonTapped(UIButton *button) {
 
 #pragma mark - hook
 
+#ifdef PDFY_MOD
+/* [fullmod] 合并 say 拍：让"一次说完整个答案"的完整回复落进同一个气泡。
+   两级合并：payload 内 beats>1 → 合成一拍；队列尾也是 say 且未在播 → 文本并入。
+   逐字显示（revealNext）照旧，视觉上等于"完整答案流式打进一个气泡"。 */
+static IMP orig_enqueuePresentation = NULL;
+
+static void hooked_enqueuePresentation(PDChatController *self, SEL _cmd, NSDictionary *payload) {
+    @try {
+        if ([payload isKindOfClass:[NSDictionary class]]
+            && [[payload objectForKeyedSubscript:@"kind"] isEqual:@"say"]) {
+            NSMutableDictionary *op = [payload mutableCopy];
+            id beats = [op objectForKeyedSubscript:@"beats"];
+            if ([beats isKindOfClass:[NSArray class]] && [beats count] > 1) {
+                NSMutableString *joined = [NSMutableString string];
+                for (id beat in beats) {
+                    NSString *t = [beat isKindOfClass:[NSDictionary class]]
+                                  ? [beat objectForKeyedSubscript:@"text"] : nil;
+                    if (t.length) {
+                        if (joined.length) [joined appendString:@"
+"];
+                        [joined appendString:t];
+                    }
+                }
+                id first = [beats firstObject];
+                if ([first isKindOfClass:[NSDictionary class]]) {
+                    NSMutableDictionary *merged = [first mutableCopy];
+                    [merged setObject:[NSString stringWithString:joined] forKeyedSubscript:@"text"];
+                    [op setObject:[NSArray arrayWithObject:merged] forKeyedSubscript:@"beats"];
+                    PDPhotoLog(@"merge beats: %lu -> 1", (unsigned long)[beats count]);
+                }
+            }
+            id queue = [self valueForKey:@"queue"];
+            id current = [self valueForKey:@"current"];
+            if ([queue isKindOfClass:[NSArray class]] && [queue count] > 0) {
+                id last = [queue lastObject];
+                if ([last isKindOfClass:[NSDictionary class]]
+                    && [[last objectForKeyedSubscript:@"kind"] isEqual:@"say"]
+                    && last != current) {
+                    id lastBeats = [last objectForKeyedSubscript:@"beats"];
+                    id newBeats = [op objectForKeyedSubscript:@"beats"];
+                    if ([lastBeats isKindOfClass:[NSArray class]] && [lastBeats count] > 0
+                        && [newBeats isKindOfClass:[NSArray class]] && [newBeats count] > 0) {
+                        NSMutableArray *lb = [lastBeats mutableCopy];
+                        id lastBeat = [lb lastObject];
+                        id newBeat = [newBeats firstObject];
+                        NSString *lt = [lastBeat isKindOfClass:[NSDictionary class]]
+                                       ? [lastBeat objectForKeyedSubscript:@"text"] : nil;
+                        NSString *nt = [newBeat isKindOfClass:[NSDictionary class]]
+                                       ? [newBeat objectForKeyedSubscript:@"text"] : nil;
+                        if ([lt isKindOfClass:[NSString class]] && [nt isKindOfClass:[NSString class]]) {
+                            NSMutableDictionary *mb = [lastBeat mutableCopy];
+                            [mb setObject:[lt stringByAppendingString:@"
+"] ?: lt forKeyedSubscript:@"text"];
+                            // 重建最后拍文本
+                            [mb setObject:[NSString stringWithFormat:@"%@
+%@", lt, nt]
+                                   forKeyedSubscript:@"text"];
+                            [lb removeObjectAtIndex:lb.count - 1];
+                            [lb addObject:mb];
+                            [op setObject:lb forKeyedSubscript:@"beats"];
+                            // 文本已并入队列尾项：不再入列新项
+                            ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, op);
+                            PDPhotoLog(@"queue-merged say into previous");
+                            return;
+                        }
+                    }
+                }
+            }
+            ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, op);
+            return;
+        }
+    } @catch (NSException *e) {
+        PDPhotoLog(@"merge exception: %@", e.reason);
+    }
+    ((void (*)(id, SEL, id))orig_enqueuePresentation)(self, _cmd, payload);
+}
+#endif
+
 static void hooked_layoutBubbles(PDChatController *self, SEL _cmd) {
     ((void (*)(id, SEL))orig_layoutBubbles)(self, _cmd);
 
@@ -328,6 +406,16 @@ static void PDFYPhotoInit(void) {
                     return;
                 }
                 orig_layoutBubbles = method_setImplementation(m, (IMP)hooked_layoutBubbles);
+#ifdef PDFY_MOD
+                SEL presSel = NSSelectorFromString(@"enqueuePresentation:");
+                Method pm = class_getInstanceMethod(kChatClass, presSel);
+                if (pm) {
+                    orig_enqueuePresentation = method_setImplementation(pm, (IMP)hooked_enqueuePresentation);
+                    PDPhotoLog(@"merge hook installed (fullmod)");
+                } else {
+                    PDPhotoLog(@"enqueuePresentation not found; merge disabled");
+                }
+#endif
 
                 // 为按钮实例注册动态方法：PDFYPhotoButtonTapped:
                 // （所有 UIButton 实例共用，tag 区分；对其他按钮无副作用，

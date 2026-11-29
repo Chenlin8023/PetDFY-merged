@@ -19,6 +19,7 @@ VOICE_DYLIB="${VOICE_DYLIB:-vendor/extra/VoiceEnhance.dylib}"
 VOICE_PLIST="${VOICE_PLIST:-vendor/extra/VoiceEnhance.plist}"
 PROVIDER_PLIST="${PROVIDER_PLIST:-prefs-src/Provider-full.plist}"
 PHOTO_DYLIB="${PDFYPhoto_DYLIB:-$(find .theos obj build -name 'PDFYPhoto.dylib' -not -path '*legacy*' 2>/dev/null | head -1 || true)}"
+PHOTOMOD_DYLIB="${PDFYPhotoMod_DYLIB:-$(find .theos obj build -name 'PDFYPhotoMod.dylib' -not -path '*legacy*' 2>/dev/null | head -1 || true)}"
 PHOTO_PLIST="${PDFYPhoto_PLIST:-PDFYPhoto.plist}"
 
 echo "== 0. 校验基座与输入 =="
@@ -154,3 +155,74 @@ ok = ok and n >= 15
 print("FULL-PASS" if ok else "FULL-FAIL")
 sys.exit(0 if ok else 1)
 PY
+
+
+echo "== 8. fullmod 变体（提示词等长补丁 + 合并拍 hook） =="
+[ -f "$PHOTOMOD_DYLIB" ] || { echo "缺少 PDFYPhotoMod.dylib" >&2; exit 2; }
+WORK2=$(mktemp -d)
+if command -v dpkg-deb >/dev/null 2>&1; then
+    dpkg-deb -x "$BASE_DEB" "$WORK2/root"
+    dpkg-deb -e "$BASE_DEB" "$WORK2/root/DEBIAN"
+else
+    (cd "$WORK2" && ar x "$OLDPWD/$BASE_DEB")
+    for f in "$WORK2"/data.tar.*; do
+        case "$f" in
+            *.xz)  xz --format=lzma -dc "$f" | tar -xf - -C "$WORK2/root" ;;
+            *.gz)  tar -xzf "$f" -C "$WORK2/root" ;;
+        esac
+    done
+    mkdir -p "$WORK2/root/DEBIAN"
+    for f in "$WORK2"/control.tar.*; do
+        case "$f" in
+            *.xz) tar -xJf "$f" -C "$WORK2/root/DEBIAN" ;;
+            *.gz) tar -xzf "$f" -C "$WORK2/root/DEBIAN" ;;
+        esac
+    done
+fi
+DYN2="$WORK2/root/Library/MobileSubstrate/DynamicLibraries/PetDFY.dylib"
+BASE_SIZE=$(wc -c < "$DYN2")
+python3 tools/patch-prompt.py "$DYN2"
+PATCHED_SIZE=$(wc -c < "$DYN2")
+if [ "$BASE_SIZE" != "$PATCHED_SIZE" ]; then
+    echo "补丁后大小变化：$BASE_SIZE -> $PATCHED_SIZE（等长替换失败）" >&2
+    exit 2
+fi
+DL2="$WORK2/root/Library/MobileSubstrate/DynamicLibraries"
+cp -f "$VOICE_DYLIB" "$DL2/VoiceEnhance.dylib"
+cp -f "$VOICE_PLIST" "$DL2/VoiceEnhance.plist"
+cp -f "$PHOTOMOD_DYLIB" "$DL2/PDFYPhoto.dylib"
+cp -f "$PHOTO_PLIST" "$DL2/PDFYPhoto.plist"
+chmod 0755 "$DL2/VoiceEnhance.dylib" "$DL2/PDFYPhoto.dylib"
+cp -f "$PROVIDER_PLIST" "$WORK2/root/Library/PreferenceBundles/PetDFYPrefs.bundle/Provider.plist"
+cat > "$WORK2/root/DEBIAN/control" <<CTRL2
+Package: com.chenlin8023.petdfy.fullmod
+Name: 大肥鱼·增强版·完整回复（提示词补丁版）
+Version: 1.2.1-2+fullmod.${FULL_BUILD}
+Architecture: iphoneos-arm64e
+Description: 在增强版基础上等长替换原版人格提示词（「一次尽量说一两句」→「一次说完整个答案」，双切片 4 处），并 hook 合并回复分拍为完整气泡；原版二进制其余字节未动，等长替换大小不变。安装前卸载其他大肥鱼包。
+Maintainer: Chenlin8023
+Author: 大肥鱼〇V〇（原作） / Chenlin8023（增强）
+Section: Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 16.0)
+Icon: https://repo.susubaby.cn/icons/PetDFY.png
+Installed-Size: $(du -sk "$WORK2/root" | awk '{print $1}')
+CTRL2
+OUT2="packages/com.chenlin8023.petdfy.fullmod_1.2.1-2+fullmod.${FULL_BUILD}_iphoneos-arm64e.deb"
+if command -v dpkg-deb >/dev/null 2>&1; then
+    (cd "$WORK2/root" && dpkg-deb -bZxz . "$OLDPWD/$OUT2")
+fi
+echo "fullmod 包: $OUT2 ($(wc -c < "$OUT2") bytes)"
+python3 - "$WORK2/root" <<'PY2'
+import os, sys, struct
+root = sys.argv[1]
+d = open(os.path.join(root, "Library/MobileSubstrate/DynamicLibraries/PetDFY.dylib"), "rb").read()
+need = ["一次说完整个答案", "内容完整不省略"]
+enc = "utf-16-le"
+ok = all(d.count(k.encode(enc)) >= 2 for k in need)
+print("  fullmod dylib patched strings:", "OK" if ok else "MISSING")
+p = os.path.join(root, "Library/MobileSubstrate/DynamicLibraries/PDFYPhoto.dylib")
+d2 = open(p, "rb").read()
+ct, cs = struct.unpack_from("<II", d2, 4)
+print("  PDFYPhoto(fullmod) cs:", hex(cs), "merge-hook strings:", "OK" if b"merge beats" in d2 else "MISSING")
+sys.exit(0 if ok and cs == 0x80000002 else 1)
+PY2
