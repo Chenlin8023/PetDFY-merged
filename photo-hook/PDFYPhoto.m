@@ -608,11 +608,11 @@ static void PDFYPhotoOpenImportsDir(PDChatController *chat, NSString *root) {
         PDPhotoLog(@"open filza exception: %@", e.reason);
     }
     if (kPickerDelegate && chat) {
+        NSString *sep2 = [NSString stringWithFormat:@"%c", 10];
         [kPickerDelegate alertOnChat:chat
                                title:opened ? @"已打开 Filza" : @"请手动打开 Filza"
-                             message:([NSString stringWithFormat:
-                                       @"把文件放入：%@
-（imports/ 目录里的文件 AI 可用 read_file 读取）", dir]);
+                             message:[NSString stringWithFormat:
+                                      @"把文件放入：%@%@（imports/ 目录里的文件 AI 可用 read_file 读取）", dir, sep2]];
     }
     PDPhotoLog(@"open imports dir: %@ opened=%d", dir, opened);
 }
