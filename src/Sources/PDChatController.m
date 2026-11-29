@@ -157,6 +157,20 @@ static CALayer *PDDotLayer(id dot);
         [self pasteImages:images];
     }];
 
+    /* 关闭系统「智能」输入修正。
+     * 实机反馈：拼音打第一个字母时会自动被插一个空格，从第二个字母起才连贯。
+     * 这是 UITextView 的 smartInsertDelete / autocorrection 在覆盖窗口里
+     * （输入法组合态与 key window 切换交叠）误判的典型表现；
+     * 中文输入场景本来也不需要这些修正。 */
+    self.composer.autocorrectionType     = UITextAutocorrectionTypeNo;
+    self.composer.spellCheckingType      = UITextSpellCheckingTypeNo;
+    self.composer.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    if (@available(iOS 11.0, *)) {
+        self.composer.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+        self.composer.smartQuotesType       = UITextSmartQuotesTypeNo;
+        self.composer.smartDashesType       = UITextSmartDashesTypeNo;
+    }
+
     self.imageTray = [UIView new];
     [self.inputBubble addSubview:self.imageTray];
 
@@ -211,8 +225,12 @@ static CALayer *PDDotLayer(id dot);
     UIColor *frameBG  = dark ? [UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:1.0]
                              : [UIColor colorWithRed:0.97 green:0.97 blue:0.99 alpha:1.0];
 
-    self.inputBubble.backgroundColor = inputBG;
-    self.replyBubble.backgroundColor = replyBG;
+    /* 气泡本体保持透明，颜色只由 outline 的 fill 提供。
+     * 二进制 updateColors 里 setBackgroundColor: 只出现一次（给 inputFrame 底板），
+     * 这里原来给两个气泡也设了不透明底色，于是圆角轮廓之外会露出矩形，
+     * 实机上看到的就是气泡周围那圈"残影"。 */
+    self.inputBubble.backgroundColor = [UIColor clearColor];
+    self.replyBubble.backgroundColor = [UIColor clearColor];
 
     // 气泡层：填充 + 描边
     NSMutableArray<PDSpeechBubbleView *> *bubbles = [NSMutableArray arrayWithCapacity:2];
@@ -2053,11 +2071,19 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         return;
     }
 
-    UIView *bubble = [[UIView alloc] initWithFrame:CGRectZero];
+    /* 用户气泡必须是 PDSpeechBubbleView：
+     * -placeBubble:size:bottom:center: 会向它发 setUnit: / setTailX: / updateOutline
+     * （二进制 placeBubble 的调用集里正是这三个），
+     * 还原版这里建的是普通 UIView，于是点发送的第一条消息就
+     * "unrecognized selector sent to instance" → SpringBoard 崩进安全模式。 */
+    PDSpeechBubbleView *bubble = [[PDSpeechBubbleView alloc] init];
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
     [label setNumberOfLines:0];
     [label setText:text];
     [bubble addSubview:label];
+    if ([bubble respondsToSelector:@selector(setUnit:)]) {
+        [bubble setUnit:[self unit]];
+    }
     [[self view] addSubview:bubble];
     [[self userBubbles] addObject:bubble];
 
@@ -2415,15 +2441,27 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     UIView *view = (UIView *)bubble;
     [view setFrame:CGRectMake(x, y, size.width, size.height)];
 
-    CGPoint anchor = [(id)bubble anchorPoint];
+    /* 尾巴锚点取「控制器」的 anchorPoint（二进制 placeBubble 里 anchorPoint
+     * 与 setUnit:/setTailX:/updateOutline 同址，前者发给 self，后三者发给气泡）。 */
+    CGPoint anchor = [self anchorPoint];
     double tailX = anchor.x - x;
     tailX = MIN(tailX, size.width - unit * 22.0);
     tailX = MAX(unit * 22.0, tailX);
     double ratio = (anchor.y + 20.0) / 40.0;
     ratio = MIN(MAX(ratio, 0.0), 1.0);
     tailX = halfWidth + (tailX - halfWidth) * ratio;
-    [(id)bubble setTailX:tailX];
-    [(id)bubble updateOutline];
+    /* 二进制 placeBubble 的三件套：setUnit: / setTailX: / updateOutline。
+     * 全部先判 respondsToSelector —— 任何非 PDSpeechBubbleView 的视图混进来时
+     * 只会少画一个尾巴，而不是整进程 unrecognized selector 崩掉。 */
+    if ([bubble respondsToSelector:@selector(setUnit:)]) {
+        [(id)bubble setUnit:unit];
+    }
+    if ([bubble respondsToSelector:@selector(setTailX:)]) {
+        [(id)bubble setTailX:tailX];
+    }
+    if ([bubble respondsToSelector:@selector(updateOutline)]) {
+        [(id)bubble updateOutline];
+    }
 
     return y;
 }
