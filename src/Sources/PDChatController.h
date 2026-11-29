@@ -20,7 +20,7 @@
     BOOL _dictationManualSend;
     BOOL _dictationScrollPending;
     void (^_keyboardFocusHandler)(BOOL);
-    void (^_talkHandler)(NSString *, BOOL);
+    void (^_talkHandler)(void);    /* 原版为零参块（revealNext 里 invoke(block) 无 payload） */
     void (^_sendHandler)(NSString *, NSArray *);
     void (^_answerHandler)(NSString *);
     void (^_confirmationShownHandler)(NSString *);
@@ -128,7 +128,7 @@
 @property (nonatomic, strong) NSTimer * dictationRevealTimer;
 @property (nonatomic) BOOL dictationScrollPending;
 @property (nonatomic, copy) void (^keyboardFocusHandler)(BOOL);
-@property (nonatomic, copy) void (^talkHandler)(NSString *, BOOL);
+@property (nonatomic, copy) void (^talkHandler)(void);    /* 原版零参块 */
 /* [Chenlin8023 补齐] 原版签名 void (^)(NSString *, NSArray *)：
    文本 + 图片（JPEG NSData 数组），还原版降级为只传文本，此处恢复二元组。 */
 @property (nonatomic, copy) void (^sendHandler)(NSString *, NSArray *);
@@ -208,8 +208,8 @@
 - (void)dealloc;
 - (void (^)(BOOL))keyboardFocusHandler;
 - (void)setKeyboardFocusHandler:(void (^)(BOOL))arg1;
-- (void (^)(NSString *, BOOL))talkHandler;
-- (void)setTalkHandler:(void (^)(NSString *, BOOL))arg1;
+- (void (^)(void))talkHandler;
+- (void)setTalkHandler:(void (^)(void))arg1;
 - (void (^)(NSString *, NSArray *))sendHandler;
 - (void)setSendHandler:(void (^)(NSString *, NSArray *))arg1;
 - (void (^)(NSString *))answerHandler;

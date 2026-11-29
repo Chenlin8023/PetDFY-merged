@@ -1399,9 +1399,8 @@ static BOOL PDIsDeviceLocked(void) {
         [[s ai] confirmationDidShow:confirmation];      // 0x8d7c / 0x8d8c
     }];
 
-    // 属性声明是 void (^)(NSString *, BOOL)，块体实测无参（0x8d98 只读捕获，不读 x2/x3）
-    [chat setTalkHandler:^(NSString *text, BOOL active) {
-        (void)text; (void)active;   // 0x8688 块 0x8d98（无参）
+    // 原版 talkHandler 为零参块（0x8688 块 0x8d98；revealNext 里 invoke(block) 无 payload）
+    [chat setTalkHandler:^(void) {
         PDOverlayController *s = PDOverlayShared();
         if (s == nil) {
             return;

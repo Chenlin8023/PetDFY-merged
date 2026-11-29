@@ -310,21 +310,12 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     if (viewW <= 0) return;
     if ([self closed]) return;
 
-    // 缩放基准：视宽 0.46 摊到 255 上，再乘气泡尺寸倍率
-    CGFloat s = viewW * 0.46 / 255.0;
+    // 缩放基准：视宽 0.46 摊到 248 上（fmov 立即数 0x406F=248.0，池里的 255.0 属配色通道），再乘气泡尺寸倍率
+    CGFloat s = viewW * 0.46 / 248.0;
     double unit = s * [self bubbleSize];
     [self setUnit:unit];
-    /* unit 必须同时下发给每个气泡。
-     * 二进制 layoutBubbles 的调用表里有 setUnit:，还原版只写给了控制器自己，
-     * 气泡的 unit 恒为 0 → -updateOutline 早退 → outline.path 为 NULL；
-     * 而 PDSpeechBubbleView -pointInside: 依赖该路径，于是气泡整块不接收触摸
-     * （输入框点不进去、关闭按钮点不到），视觉上也只剩一块不透明底色。 */
-    if ([self.inputBubble respondsToSelector:@selector(setUnit:)]) {
-        [self.inputBubble setUnit:unit];
-    }
-    if ([self.replyBubble respondsToSelector:@selector(setUnit:)]) {
-        [self.replyBubble setUnit:unit];
-    }
+    /* 气泡的 unit 由 placeBubble 里的 setUnit: 下发（原版把 anchorPoint 发给控制器、
+     * setUnit:/setTailX:/updateOutline 发给气泡本体）；这里不再额外补发。 */
 
     // 锚点：拖过确认条就用拖过的位置，否则默认屏幕下方 72%
     CGPoint anchor = [self confirmationPinned] ? [self confirmationAnchor] : [self anchorPoint];
@@ -371,7 +362,10 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
                     for (NSUInteger i = 0; i < dotCount; i++) {
                         id dot = dots[i];
                         [(CALayer *)dot setFrame:CGRectMake(unit * dotX, dotY, dotSide, dotSide)];
-                        PDDotLayer(dot).cornerRadius = dotSide * 0.5;
+                        /* 原版（0x1cdcc 段）：oval path 塞给 CAShapeLayer；
+                         * cornerRadius 对无 path 的 CAShapeLayer 不渲染。 */
+                        [(CAShapeLayer *)dot setPath:[[UIBezierPath
+                            bezierPathWithOvalInRect:[(CALayer *)dot bounds]] CGPath]];
                         dotX += 5;
                     }
                 }
@@ -422,11 +416,10 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
                     }
                 }
 
-                // own 的条目自带输入框
+                // own 的条目自带输入框（layoutComposer 直吃 labelW；width−60u 的扣减在它内部）
                 if ([[[self current] objectForKeyedSubscript:@"own"] boolValue]) {
-                    double composerH = [self layoutComposer:(labelW - [self inputChromeWidthUnit:unit]) unit:unit];
+                    double composerH = [self layoutComposer:labelW unit:unit];
                     [[self inputFrame] setFrame:CGRectMake(0, contentH + 8 * unit, labelW, composerH)];
-                    [self layoutInputChildrenUnit:unit];
                     contentH += composerH + 8 * unit;
                 }
 
@@ -454,7 +447,7 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     } else {
         /* ---- 输入气泡 ---- */
         CGFloat composerW = maxBubbleW - 46 * unit;
-        double composerH = [self layoutComposer:(composerW - [self inputChromeWidthUnit:unit]) unit:unit];
+        double composerH = [self layoutComposer:composerW unit:unit];
 
         // 图片按钮一行排开，单边最大 42u，按剩余宽均分
         NSArray *images = [self imageButtons];
@@ -484,7 +477,6 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
 
         [[self inputFrame] setFrame:CGRectMake(16 * unit, 12.5 * unit + trayH,
                                                composerW, composerH)];
-        [self layoutInputChildrenUnit:unit];
         [[self closeButton] setFrame:CGRectMake(maxBubbleW - 30 * unit, 5 * unit,
                                                 24 * unit, 24 * unit)];
     }
@@ -544,69 +536,65 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
 
     [CATransaction commit];
     [self notifyConfirmationShown];
-
-    // 气泡文本排版：段落行距 + 截断模式 + 富文本重建
-    NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
-    [paragraph setLineSpacing:2.0];
-    [paragraph setLineBreakMode:NSLineBreakByWordWrapping];
-    NSDictionary *attrs = @{ NSFontAttributeName: [UIFont systemFontOfSize:15.0],
-                             NSForegroundColorAttributeName: [UIColor labelColor],
-                             NSParagraphStyleAttributeName: paragraph };
-    NSAttributedString *rich = [[NSAttributedString alloc] initWithString:([self lastText] ?: @"")
-                                                              attributes:attrs];
-    (void)rich;
 }
 
 
 /// 379 条指令。输入框布局与字号。
 - (double)layoutComposer:(CGFloat)width unit:(double)unit {
-    double u = unit > 0 ? unit : 1.0;
-    CGFloat size = 15.0 * u;
-    if (size < 11) size = 11;
-    if (size > 26) size = 26;
+    /* 0x1bdc8  379 条指令（DFYPET/layoutComposer.c + .asm 逐段核对）。
+     * 原版此方法包办：字体、inputFrame bounds/圆角、composer frame、
+     * outline 路径与虚线、send/close 字号；返回 inputFrame 高度。
+     * width 直接吃调用方给的总宽（composerW 或 labelW），
+     * 文本区 = width − 60u，不存在调用方先扣 chrome 的说法。 */
+    [_composer setUnit:unit];   /* composer getter 声明为 id（.h:243），取 frame 走 ivar 防二义 */
+    CGFloat viewW = [[self view] bounds].size.width;
+    _composer.font = [UIFont systemFontOfSize:[self fontSize] * (viewW * 0.46 / 248.0) * 14.0];
+    [[[self sendButton] titleLabel] setFont:[UIFont systemFontOfSize:unit * 12.5]];
+    [[[self closeButton] titleLabel] setFont:[UIFont systemFontOfSize:unit * 18.0]];
 
-    UIFont *f = [UIFont systemFontOfSize:size];
-    if (![_composer.font isEqual:f]) _composer.font = f;
+    CGFloat textW = width - unit * 60.0;
+    CGFloat lineH = _composer.font.lineHeight;
+    CGRect measured = [_composer.text
+        boundingRectWithSize:CGSizeMake(textW, CGFLOAT_MAX)
+                     options:3
+                  attributes:@{ NSFontAttributeName: _composer.font }
+                      context:NULL];
+    CGFloat maxH = MIN(lineH * 6.0, MAX(lineH, ceil(measured.size.height)));
+    [_composer setMultiline:(maxH > lineH * 1.2)];
+    double composerH = MAX(unit * 34.0, maxH + unit * 14.0);
 
-    CGFloat inset = 8.0 * u;
-    _composer.textContainerInset = UIEdgeInsetsMake(inset, 10, inset, 10);
+    [[self inputFrame] setBounds:CGRectMake(0, 0, width, composerH)];
+    [[self inputFrame] layer].cornerRadius = unit * 11.0;
+    _composer.frame = CGRectMake(unit * 10.0, unit * 3.0,
+                                 MAX(0.0, textW), composerH - unit * 6.0);
+    [_composer setScrollEnabled:(measured.size.height > lineH * 6.0)];
 
-    // 输入框高度 = 文本实测高 + 上下内边距，返回给调用方做气泡让位
-    CGSize fit = [_composer sizeThatFits:CGSizeMake(width, 1.0e9)];
-    double height = MAX(fit.height, 36.0 * u);
-    return height;
-}
+    [[self sendButton] setFrame:CGRectMake(width - unit * 47.0,
+                                           composerH - unit * 31.0,
+                                           unit * 44.0, unit * 28.0)];
+    [[self sendButton] layer].cornerRadius = unit * 8.0;
 
-/// [Chenlin8023] 输入行预留宽度：相册按钮（开启"接受图片"时）+ 发送按钮。
-/// 供 layoutComposer 按纯文本宽度量高。
-- (CGFloat)inputChromeWidthUnit:(double)unit {
+    [[self inputOutline] setFrame:[[self inputFrame] bounds]];
+    CGFloat outlineInset = unit * 0.75;
+    [[self inputOutline] setPath:[[UIBezierPath
+        bezierPathWithRoundedRect:CGRectInset([[self inputFrame] bounds], outlineInset, outlineInset)
+                     cornerRadius:unit * 10.25] CGPath]];
+    [[self inputOutline] setLineWidth:unit * 1.5];
+    [[self inputOutline] setLineDashPattern:([_composer isFirstResponder]
+                                             ? nil
+                                             : @[@(unit * 2.0), @(unit * 2.0)])];
+    [_composer setNeedsLayout];
+
+    /* [Chenlin8023] 相册按钮占位（原版无此钮）：从 composer 文本区左侧再扣 26u，
+     * 按钮贴 inputFrame 左缘；关闭"接受图片"时隐藏，其余布局完全照原版。 */
     BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
-    return (accept ? 26.0 * unit : 0) + 44.0 * unit;
-}
+    CGFloat photoW = accept ? unit * 26.0 : 0;
+    [_photoButton setHidden:(photoW <= 0)];
+    [_photoButton setFrame:CGRectMake(0, unit * 3.0, photoW, composerH - unit * 6.0)];
+    [_composer setFrame:CGRectMake(unit * 10.0 + photoW, unit * 3.0,
+                                   MAX(0.0, textW - photoW), composerH - unit * 6.0)];
 
-/// [Chenlin8023] 输入行子视图布局：相册按钮贴左、发送贴右、composer 居中。
-/// 还原缺口补齐：原版 0x1ac54 段有 composer.setFrame:，还原版从未设置
-/// composer / sendButton 的 frame，此处统一处理；相册按钮与发送共用该行。
-- (void)layoutInputChildrenUnit:(double)unit {
-    UIView *frame = [self inputFrame];
-    UIButton *photo = [self photoButton];
-    if (!frame || !photo) return;
-    CGRect fb = [frame bounds];
-    CGFloat w = fb.size.width, h = fb.size.height;
-    if (w <= 0 || h <= 0) return;
-
-    BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
-    CGFloat photoW = accept ? 26.0 * unit : 0;
-    CGFloat sendW = 44.0 * unit;
-    CGFloat textW = w - photoW - sendW;
-    if (textW < 60.0 * unit) {          // 极窄时藏相册按钮，保住输入区
-        photoW = 0;
-        textW = w - sendW;
-    }
-    [photo setHidden:(photoW <= 0)];
-    [photo setFrame:CGRectMake(0, 0, photoW, h)];
-    [_composer setFrame:CGRectMake(photoW, 0, textW, h)];
-    [[self sendButton] setFrame:CGRectMake(w - sendW, 0, sendW, h)];
+    return composerH;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -783,7 +771,7 @@ static inline double PDClampD(double v, double lo, double hi) {
 
     if ([[[self current] objectForKeyedSubscript:@"kind"] isEqual:@"ask"]) {
         NSDictionary *inner = @{
-            @"text":    [[self current] objectForKeyedSubscript:@"question"] ?: @"",
+            @"text":    [[self current] objectForKeyedSubscript:@"question"] ?: @"…",
             @"actions": @[],
             @"anchors": @[]
         };
@@ -803,7 +791,7 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
 
     [self setAnswer:[[self beat] objectForKeyedSubscript:@"text"]];
-    [[self replyLabel] setText:@""];
+    [[self replyLabel] setText:@"…"];   /* 原版初始占位 = 省略号（CFString 0xffef0），不是空串 */
 
     BOOL empty = ([self answer].length == 0);
     [[self replyBubble] setHidden:empty];
@@ -866,13 +854,17 @@ static inline double PDClampD(double v, double lo, double hi) {
     if ([self current] != snapshot) return;
 
     // 纯标点/空白格不发声，用短延迟；有实字才走语音与音效
-    NSCharacterSet *allPunct = [NSCharacterSet characterSetWithCharactersInString:@" \n\t,.!?;:…，。！？；：、「」『』()（）"];
+    /* 原版集合 = CFString 0xfcf50（revealNext.asm 0x210d8 处 adrp/add 实锤），
+     * 比旧还原版多一个 \r。 */
+    NSCharacterSet *allPunct = [NSCharacterSet characterSetWithCharactersInString:@" \n\r\t,.!?;:…，。！？；：、「」『』()（）"];
     BOOL punctuationOnly = ([chunk rangeOfCharacterFromSet:[allPunct invertedSet]].location == NSNotFound);
 
     if (!punctuationOnly) {
         if (![[[self current] objectForKeyedSubscript:@"silent"] boolValue]) {
-            void (^talk)(NSString *, BOOL) = [self talkHandler];
-            if (talk) talk(chunk, NO);
+            /* 原版 talkHandler 是零参块（revealNext.asm 0x21178：invoke(block)，无 payload），
+             * 这里只当"逐格播报钩子"用，不带文本。 */
+            void (^talk)(void) = [self talkHandler];
+            if (talk) talk();
 
             if ([self speechAllowed] && ![self usingDoubao]) {
                 PDSoundPlayer *player = [PDSoundPlayer sharedPlayer];
@@ -912,9 +904,8 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 /// 停止揭示。
 - (void)stopReveal {
-    _revealing = NO;
-    _beat = nil;
-
+    /* 原版（0x204b0）只作废 revealTimer，不清 _beat——
+     * rushQueuedLines 停掉揭示后仍要靠 beat[@"anchors"] 继续走 revealNext。 */
     NSTimer *timer = [self revealTimer];
     if (timer) {
         [timer invalidate];
@@ -1875,71 +1866,43 @@ static inline double PDClampD(double v, double lo, double hi) {
 ///           末尾按 safeAreaInsets 调 setHidden:。
 /// Inferred：气泡间距常量与 bottom 递减量（浮点常量未逐位还原）。
 - (void)repositionBubbles {
-    CGRect bounds = [self view].bounds;
-    double unit = 8.0;
-    double bottom = bounds.size.height;
+    /* 0x1d6ac  840 B（DFYPET/repositionBubbles.c 逐段核对）。
+     * 只做"原位重排"：主气泡（输入或回复，谁可见排谁）贴锚点带，
+     * 用户气泡自底向上收拢；不改尺寸、不换页、不删行。 */
+    double unit = [self unit];
+    if (unit <= 0) return;
 
-    UIEdgeInsets safe = [self view].safeAreaInsets;
-    bottom -= safe.bottom;
-
-    BOOL pinned = [self confirmationPinned];
-    CGPoint anchor = [self confirmationAnchor];
-    (void)anchor;
+    CGPoint anchor = [self confirmationPinned] ? [self confirmationAnchor] : [self anchorPoint];
+    unit = [self unit];
+    CGFloat bottom = MIN(anchor.y, [[self view] bounds].size.height) - unit * 8.0;
 
     if ([[self composer] isFirstResponder]) {
         CGRect keyboard = [self keyboardFrame];
-        if (keyboard.size.height > 0.0) {
-            bottom = MIN(bottom, keyboard.origin.y);
+        if (CGRectIntersectsRect([[self view] bounds], keyboard)) {
+            bottom = MIN(bottom, CGRectGetMinY(keyboard) - unit * 8.0);
         }
     }
 
+    UIView *main = nil;
     if (![[self inputBubble] isHidden]) {
-        CGRect frame = ((UIView *)[self inputBubble]).frame;
-        double y = [self placeBubble:[self inputBubble]
-                                size:frame.size
-                              bottom:bottom
-                              center:CGRectGetMidX(bounds)];
-        bottom = y - unit;
+        main = [self inputBubble];
+    } else if (![[self replyBubble] isHidden]) {
+        main = [self replyBubble];
     }
 
-    if (![[self replyBubble] isHidden]) {
-        CGRect frame = ((UIView *)[self replyBubble]).frame;
-        double y = [self placeBubble:[self replyBubble]
-                                size:frame.size
-                              bottom:bottom
-                              center:CGRectGetMidX(bounds)];
-        bottom = y - unit;
+    CGFloat center = anchor.x + unit * 26.0;
+    CGFloat centerX = center;
+    if (main) {
+        CGSize sz = [main bounds].size;
+        bottom = [self placeBubble:main size:sz bottom:bottom center:center];
+        centerX = CGRectGetMidX([main frame]);
     }
 
-    NSArray *reversed = [[[self userBubbles] reverseObjectEnumerator] allObjects];
-    for (UIView *bubble in reversed) {
-        CGRect frame = [bubble frame];
-        double y = [self placeBubble:bubble
-                                size:frame.size
-                              bottom:bottom
-                              center:CGRectGetMidX(bounds)];
-        bottom = y - unit;
-    }
-
-    if (pinned) {
-        [[self view] setNeedsLayout];
-    }
-    (void)anchor;
-
-    CGRect visible = [[self view] bounds];
-    anchor = [self anchorPoint];
-    NSMutableArray *visibleBubbles = [NSMutableArray array];
-    for (UIView *bubble in [self bubbles]) {
-        if (CGRectIntersectsRect(visible, bubble.frame)) {
-            [visibleBubbles addObject:bubble];
-            CGFloat minY = CGRectGetMinY(bubble.frame);
-            (void)minY;
-        }
-    }
-    (void)anchor;
-
-    for (UIView *hidden in [[self bubbles] reverseObjectEnumerator]) {
-        if (![visibleBubbles containsObject:hidden]) [hidden setHidden:YES];
+    bottom = bottom - unit * 8.0;
+    for (UIView *bubble in [[self userBubbles] reverseObjectEnumerator]) {
+        CGSize sz = [bubble bounds].size;
+        [bubble setHidden:(bottom - sz.height < [[self view] safeAreaInsets].top + unit * 8.0)];
+        bottom = [self placeBubble:bubble size:sz bottom:bottom center:centerX] - unit * 8.0;
     }
 }
 
@@ -2484,35 +2447,31 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 ///   setFrame / setUnit / setTailX / updateOutline，返回 y
 ///   tailX = halfW + (clamp(anchorX - x, unit*22, w - unit*22) - halfW) * clamp((anchorY + 20)/40, 0, 1)
 - (double)placeBubble:(id)bubble size:(CGSize)size bottom:(double)bottom center:(double)center {
+    /* 0x1bc5c  88 条指令（DFYPET/placeBubble.c + .asm 逐条核对）。
+     * x = MAX(10u, MIN(viewW − w − 10u, center − w/2))
+     * y = MAX(safeTop + 8u, bottom − h)
+     * 尾插值系数 ratio 来自气泡宽度（(w/unit − 70)/60 截到 0..1），
+     * 不是旧还原版写的 anchor.y；尾巴目标位 = clamp(anchor.x − x, 22u, w − 22u)。 */
     double unit = [self unit];
-    CGRect bounds = [[self view] bounds];
-    double halfWidth = size.width * 0.5;
+    CGFloat viewW = [[self view] bounds].size.width;
+    CGFloat halfWidth = size.width * 0.5;
 
-    double x = center - halfWidth;
-    x = MIN(x, bounds.size.width - size.width);
-    x = MAX(unit * 10.0, x);
+    CGFloat x = MAX(unit * 10.0, MIN(viewW - size.width - unit * 10.0, center - halfWidth));
+    CGFloat y = MAX([[self view] safeAreaInsets].top + unit * 8.0, bottom - size.height);
 
-    UIEdgeInsets safe = [[self view] safeAreaInsets];
-    double y = MAX(safe.top, bottom - size.height);
+    [(UIView *)bubble setFrame:CGRectMake(x, y, size.width, size.height)];
 
-    UIView *view = (UIView *)bubble;
-    [view setFrame:CGRectMake(x, y, size.width, size.height)];
-
-    /* 尾巴锚点取「控制器」的 anchorPoint（二进制 placeBubble 里 anchorPoint
-     * 与 setUnit:/setTailX:/updateOutline 同址，前者发给 self，后三者发给气泡）。 */
-    CGPoint anchor = [self anchorPoint];
-    double tailX = anchor.x - x;
-    tailX = MIN(tailX, size.width - unit * 22.0);
-    tailX = MAX(unit * 22.0, tailX);
-    double ratio = (anchor.y + 20.0) / 40.0;
-    ratio = MIN(MAX(ratio, 0.0), 1.0);
-    tailX = halfWidth + (tailX - halfWidth) * ratio;
-    /* 二进制 placeBubble 的三件套：setUnit: / setTailX: / updateOutline。
-     * 全部先判 respondsToSelector —— 任何非 PDSpeechBubbleView 的视图混进来时
-     * 只会少画一个尾巴，而不是整进程 unrecognized selector 崩掉。 */
+    /* anchorPoint 发给控制器；setUnit:/setTailX:/updateOutline 发给气泡本体。
+     * respondsToSelector 留作防御——非 PDSpeechBubbleView 混进来时少画尾巴，
+     * 不至于 unrecognized selector。 */
     if ([bubble respondsToSelector:@selector(setUnit:)]) {
         [(id)bubble setUnit:unit];
     }
+
+    CGPoint anchor = [self anchorPoint];
+    CGFloat ratio = MAX(0.0, MIN((size.width / unit - 70.0) / 60.0, 1.0));
+    CGFloat tailTarget = MAX(unit * 22.0, MIN(size.width - unit * 22.0, anchor.x - x));
+    CGFloat tailX = halfWidth + ratio * (tailTarget - halfWidth);
     if ([bubble respondsToSelector:@selector(setTailX:)]) {
         [(id)bubble setTailX:tailX];
     }
@@ -2525,7 +2484,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
 #pragma mark - 二进制存取器（逐条 8-16 指令，纯 ivar 读写）
 - (void)setKeyboardFocusHandler:(void (^)(BOOL))v { _keyboardFocusHandler = [v copy]; }
-- (void)setTalkHandler:(void (^)(NSString *, BOOL))v { _talkHandler = [v copy]; }
+- (void)setTalkHandler:(void (^)(void))v { _talkHandler = [v copy]; }
 - (void)setSendHandler:(void (^)(NSString *, NSArray *))v { _sendHandler = [v copy]; }
 - (void (^)(NSString *, NSArray *))sendHandler { return _sendHandler; }
 - (void)setAnswerHandler:(void (^)(NSString *))v { _answerHandler = [v copy]; }

@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+
+# theos 本地构建产物
+.theos/
