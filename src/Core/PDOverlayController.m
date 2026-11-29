@@ -1045,7 +1045,6 @@ static BOOL PDInstallCombinedArchive(void) {
                    pet ? @"ok" : @"nil", renderer ? @"ok" : @"nil", rig ? @"ok" : @"nil",
                    motion ? @"ok" : @"nil",
                    (int)[renderer playing], (int)[pet isPaused]);
-            id models = [model isKindOfClass:[NSDictionary class]] ? model[@"models"] : nil;
             PDDiag(@"[selfcheck] model keys=feat:%d tables:%d models:%lu outfit=%@",
                    ([model[@"feat"] isKindOfClass:[NSDictionary class]] ? 1 : 0),
                    ([tables isKindOfClass:[NSDictionary class]] ? 1 : 0),
