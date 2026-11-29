@@ -23,6 +23,8 @@
 @interface PDChatController : UIViewController
 @property (nonatomic, strong) UIView *inputFrame;
 @property (nonatomic, strong) NSMutableArray *images;
+/// 布局单位（原版 -[PDChatController unit]，typeEncoding "d16@0:8"）
+@property (nonatomic) double unit;
 - (void)layoutBubbles;
 - (void)pasteImages:(id)images;
 @end
@@ -32,6 +34,8 @@
 static IMP orig_layoutBubbles = NULL;
 static Class kChatClass = nil;
 static const NSInteger kPDPhotoTag = 9527;
+
+@class PDFYPickerDelegate;
 
 static void PDPhotoLog(NSString *fmt, ...) {
     va_list ap;
