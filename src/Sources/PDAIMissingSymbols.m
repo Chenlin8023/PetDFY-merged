@@ -177,7 +177,29 @@ id _PDAIRequestBody(id prompt, id history, id tools, id options,
     request.timeoutInterval = 120.0;
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
 
-    NSString *key = PDAIString(PDAIPreference(@"AIAPIKey", @""));
+    /* 原版认证（_PDLoadAIAPIKey @0x426b8 + _PDDataPath @0x42ca4 反编译）：
+     * API key 存数据根下 `ai_provider_key` 文件（UTF-8，原版面板写入），
+     * 偏好域里根本没有 AIAPIKey 键——旧还原线读偏好域永远为空 → 无认证头 →
+     * 中转站 401（实机 build-57 [net] status=401）。 */
+    NSString *key = @"";
+    NSString *keyPath = nil;
+    if ([dataDirectory isKindOfClass:[NSString class]] && [(NSString *)dataDirectory length]) {
+        keyPath = [(NSString *)dataDirectory stringByAppendingPathComponent:@"ai_provider_key"];
+        key = [NSString stringWithContentsOfFile:keyPath
+                                        encoding:NSUTF8StringEncoding
+                                           error:NULL] ?: @"";
+    }
+    if (![key length]) {
+        /* 兜底 1：原版固定数据根（_PDDataPath 返回字面量，roothide 转换器会改写）。 */
+        key = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Application Support/PetDFY/ai_provider_key"
+                                        encoding:NSUTF8StringEncoding
+                                           error:NULL] ?: @"";
+    }
+    key = [key stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![key length]) {
+        /* 兜底 2：旧还原线自造偏好键。 */
+        key = PDAIString(PDAIPreference(@"AIAPIKey", @""));
+    }
     if (key.length) {
         [request setValue:[@"Bearer " stringByAppendingString:key]
        forHTTPHeaderField:@"Authorization"];
