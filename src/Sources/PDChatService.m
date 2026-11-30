@@ -612,6 +612,37 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
 
 #pragma mark - 持久化
 
+/* JSON 序列化防御：历史事件里的 images 是 NSData（图片原始字节），
+ * NSJSONSerialization 遇到 NSData 直接抛 NSInvalidArgumentException——
+ * 异常发生在 storage 队列上无人接 → SIGABRT → 安全模式
+ * （实机 build-56：发照片连崩 8 次，SpringBoard-2026-11-30-145650.ips，
+ *   faulting queue = petdfy.chatservice.storage）。
+ * 序列化前把 NSData 转 base64 字符串；其余不可序列化对象退回描述串。
+ * 读取侧 PDAIImageContentParts 已兼容 NSString(base64) 条目。 */
+static id PDJSONSafeValue(id v) {
+    if ([v isKindOfClass:[NSData class]]) {
+        return [(NSData *)v base64EncodedStringWithOptions:0] ?: @"";
+    }
+    if ([v isKindOfClass:[NSArray class]]) {
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:[(NSArray *)v count]];
+        for (id item in (NSArray *)v) [out addObject:PDJSONSafeValue(item)];
+        return out;
+    }
+    if ([v isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)v count]];
+        for (id k in (NSDictionary *)v) {
+            id s = PDJSONSafeValue(((NSDictionary *)v)[k]);
+            if (s != nil) out[[NSString stringWithFormat:@"%@", k]] = s;
+        }
+        return out;
+    }
+    if (!v || [v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSNumber class]] ||
+        [v isKindOfClass:[NSNull class]] || CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID()) {
+        return v;
+    }
+    return [NSString stringWithFormat:@"%@", v];
+}
+
 - (void)persistHistory {
     // 0x27c14：拷贝历史 → 走 storageQueue 异步写 historyURL
     NSArray *snapshot = [[self mutableHistory] copy];
@@ -619,7 +650,8 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
     NSObject<OS_dispatch_queue> *q = [self storageQueue];
     if (!destination) return;
     dispatch_async(q ?: dispatch_get_main_queue(), ^{
-        NSData *json = [NSJSONSerialization dataWithJSONObject:@{ @"messages": snapshot ?: @[] }
+        id payload = PDJSONSafeValue(@{ @"messages": snapshot ?: @[] });
+        NSData *json = [NSJSONSerialization dataWithJSONObject:payload
                                                        options:0
                                                          error:NULL];
         if (json) [json writeToURL:destination options:NSDataWritingAtomic error:NULL];

@@ -98,3 +98,13 @@ assets:
 
 after-install::
 	install.exec "killall -9 SpringBoard" || true
+
+# ---------------------------------------------------------------- 打包剔除
+# [2026-11-30] 源码版 deb 剔除 PDFYPhoto hook：它是"原版二进制专用"注入件
+# （hook 原版 layoutBubbles 注入 📷），源码线已有原生相机按钮，叠加会出现
+# 两个相机图标并按原版几何错位摆放。full 包不受影响：
+# tools/build-full.sh 从 .theos obj 取 PDFYPhoto.dylib 编译产物。
+after-stage::
+	@rm -f "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/PDFYPhoto.dylib" \
+	       "$(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/PDFYPhoto.plist"
+	@echo "after-stage: PDFYPhoto 已从源码版 staging 剔除"

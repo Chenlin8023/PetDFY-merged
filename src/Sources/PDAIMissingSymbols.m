@@ -68,10 +68,20 @@ static NSArray *PDAIImageContentParts(NSString *text, NSArray *images) {
     if ([text isKindOfClass:[NSString class]] && text.length) {
         [parts addObject:@{ @"type": @"text", @"text": text }];
     }
-    for (NSData *data in images) {
-        if (![data isKindOfClass:[NSData class]] || data.length == 0) continue;
-        NSString *uri = [NSString stringWithFormat:@"data:image/jpeg;base64,%@",
-                         [data base64EncodedStringWithOptions:0]];
+    /* 条目两态：NSData（内存内新图）或 NSString（历史落盘后的 base64，
+     * 见 PDChatService.persistHistory 的 PDJSONSafeValue）。 */
+    for (id item in images) {
+        NSString *b64 = nil;
+        if ([item isKindOfClass:[NSData class]]) {
+            if ([(NSData *)item length] == 0) continue;
+            b64 = [(NSData *)item base64EncodedStringWithOptions:0];
+        } else if ([item isKindOfClass:[NSString class]]) {
+            if ([(NSString *)item length] == 0) continue;
+            b64 = item;
+        } else {
+            continue;
+        }
+        NSString *uri = [NSString stringWithFormat:@"data:image/jpeg;base64,%@", b64];
         [parts addObject:@{ @"type": @"image_url",
                             @"image_url": @{ @"url": uri } }];
     }

@@ -204,6 +204,14 @@ static CALayer *PDDotLayer(id dot);
 ///   0x17b2c  inputFrame.backgroundColor
 ///   0x17b4c  clearColor（输入区底色清空）
 ///   0x17b68  inputOutline.fillColor
+/// 2026-11-30：常量全部按反编译重写（见方法内色板注释），旧"按常见值取"作废。
+static UIColor *PDColorHex(unsigned int v) {
+    return [UIColor colorWithRed:((v >> 16) & 0xff) / 255.0
+                           green:((v >> 8) & 0xff) / 255.0
+                            blue:(v & 0xff) / 255.0
+                           alpha:1.0];
+}
+
 - (void)updateColors {
     // build.99：视图未加载时（init -> reloadPreferences -> updateColors）
     // inputBubble/replyBubble 还是 nil，下面的 @[...] 会抛
@@ -215,61 +223,70 @@ static CALayer *PDDotLayer(id dot);
         dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     }
 
-    // 明暗两套气泡底色（暗色更沉、亮色更透）
-    UIColor *inputBG  = dark ? [UIColor colorWithRed:0.16 green:0.17 blue:0.21 alpha:1.0]
-                             : [UIColor colorWithRed:0.94 green:0.95 blue:0.98 alpha:1.0];
-    UIColor *replyBG  = dark ? [UIColor colorWithRed:0.20 green:0.22 blue:0.28 alpha:1.0]
-                             : [UIColor colorWithRed:0.88 green:0.90 blue:0.96 alpha:1.0];
-    UIColor *inputLine = dark ? [UIColor colorWithRed:0.32 green:0.34 blue:0.40 alpha:1.0]
-                              : [UIColor colorWithRed:0.78 green:0.80 blue:0.86 alpha:1.0];
-    UIColor *frameBG  = dark ? [UIColor colorWithRed:0.11 green:0.12 blue:0.15 alpha:1.0]
-                             : [UIColor colorWithRed:0.97 green:0.97 blue:0.99 alpha:1.0];
+    /* 原版色板（updateColors 0x18a74 反编译逐条核对：打包 RGB 整数 movz/movk 对
+     * + csel 深浅分支，常量直接取自二进制，见 DFYPET/updateColors.c/.asm）。
+     * 旧还原版的"按常见值取"配色与原版偏差明显（尤其用户气泡从未上色，
+     * CAShapeLayer 默认黑 fill → 黑块盖字）。 */
+    // 色板（dark ? 深色 : 浅色）：
+    //   气泡 fill      0x151A22 / 0xFFFFFF
+    //   气泡 stroke    0x8C95A3 / 0x6A6577
+    //   正文 + 反色按钮底  0xE9EDF2 / 0x1B1626
+    //   inputFrame 底  0x0D1117 / 0xF3F2F6
+    //   输入框 stroke  0x252C37 / 0xE2DFE8（聚焦时沿用气泡 stroke 色）
+    //   用户气泡 fill  0x2C3230 / 0xE6E9E7；用户气泡字 0xE6EAE8 / 0x1F2221
+    UIColor *bubbleFill   = dark ? PDColorHex(0x151A22) : PDColorHex(0xFFFFFF);
+    UIColor *bubbleStroke = dark ? PDColorHex(0x8C95A3) : PDColorHex(0x6A6577);
+    UIColor *ink          = dark ? PDColorHex(0xE9EDF2) : PDColorHex(0x1B1626);
+    UIColor *frameBG      = dark ? PDColorHex(0x0D1117) : PDColorHex(0xF3F2F6);
+    UIColor *frameStroke  = dark ? PDColorHex(0x252C37) : PDColorHex(0xE2DFE8);
+    UIColor *userFill     = dark ? PDColorHex(0x2C3230) : PDColorHex(0xE6E9E7);
+    UIColor *userText     = dark ? PDColorHex(0xE6EAE8) : PDColorHex(0x1F2221);
 
-    /* 气泡本体保持透明，颜色只由 outline 的 fill 提供。
-     * 二进制 updateColors 里 setBackgroundColor: 只出现一次（给 inputFrame 底板），
-     * 这里原来给两个气泡也设了不透明底色，于是圆角轮廓之外会露出矩形，
-     * 实机上看到的就是气泡周围那圈"残影"。 */
+    /* 气泡本体保持透明，颜色只由 outline 的 fill 提供（原版 setBackgroundColor:
+     * 只给 inputFrame 底板，两个气泡都是 clearColor）。 */
     self.inputBubble.backgroundColor = [UIColor clearColor];
     self.replyBubble.backgroundColor = [UIColor clearColor];
 
-    // 气泡层：填充 + 描边
+    // 气泡层：填充 + 描边（原版数组 = @[inputBubble, replyBubble]，fill 同色）
     NSMutableArray<PDSpeechBubbleView *> *bubbles = [NSMutableArray arrayWithCapacity:2];
     if (self.inputBubble) [bubbles addObject:self.inputBubble];
     if (self.replyBubble) [bubbles addObject:self.replyBubble];
     for (PDSpeechBubbleView *bubble in bubbles) {
         if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
-        bubble.outline.fillColor   = (bubble == self.inputBubble ? inputBG : replyBG).CGColor;
-        bubble.outline.strokeColor = inputLine.CGColor;
+        bubble.outline.fillColor   = bubbleFill.CGColor;
+        bubble.outline.strokeColor = bubbleStroke.CGColor;
     }
 
     self.inputFrame.backgroundColor = frameBG;
-    self.inputOutline.fillColor     = inputBG.CGColor;
+    self.inputOutline.fillColor     = [UIColor clearColor].CGColor;
+    /* 输入框 stroke：非聚焦 = frameStroke；聚焦 = 沿用气泡 stroke 色（原版
+     * if (!isFirstResponder) 才重算 uVar3，聚焦分支直接沿用上一个色值）。 */
+    self.inputOutline.strokeColor = ([_composer isFirstResponder]
+                                     ? bubbleStroke : frameStroke).CGColor;
 
-    // 输入区/按钮/其它气泡的配色（0x17b? 起）
-    UIColor *text = dark ? [UIColor colorWithWhite:0.96 alpha:1.0] : [UIColor colorWithWhite:0.10 alpha:1.0];
-    self.composer.textColor = text;
-    self.composer.tintColor = inputLine;
-    if ([self.composer isFirstResponder]) {
-        [self.composer setNeedsLayout];
-    }
-    self.placeholder.textColor = dark ? [UIColor colorWithWhite:0.62 alpha:1.0]
-                                      : [UIColor colorWithWhite:0.45 alpha:1.0];
-    self.replyLabel.textColor  = text;
-    [self.sendButton setTitleColor:text forState:UIControlStateNormal];
-    [self.closeButton setTitleColor:text forState:UIControlStateNormal];
+    self.composer.textColor = ink;
+    self.composer.tintColor = bubbleStroke;
+    self.placeholder.textColor = [UIColor colorWithWhite:0.47 alpha:1.0];   // 0x3FDE147AE147AE14
+    self.replyLabel.textColor  = ink;
+    self.sendButton.backgroundColor = ink;                                   // 原版反色按钮
+    [self.sendButton setTitleColor:bubbleFill forState:UIControlStateNormal];
+    [self.closeButton setTitleColor:bubbleStroke forState:UIControlStateNormal];
 
     for (id dot in self.dots) {
-        PDDotLayer(dot).borderColor = inputLine.CGColor;
+        [(CAShapeLayer *)PDDotLayer(dot) setFillColor:bubbleStroke.CGColor]; // 原版思考点 = stroke 色
     }
     for (UIButton *option in self.optionButtons) {
-        [option setTitleColor:text forState:UIControlStateNormal];
+        [option setBackgroundColor:frameBG];
+        [option setTitleColor:ink forState:UIControlStateNormal];
+        [option layer].borderColor = bubbleStroke.CGColor;
     }
-    if (self.userBubbles.count > 0) {
-        UIView *first = [self.userBubbles firstObject];
-        first.layer.borderColor = inputLine.CGColor;
+    for (PDSpeechBubbleView *bubble in self.userBubbles) {
+        if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
+        bubble.outline.fillColor = userFill.CGColor;
+        UILabel *label = [[bubble subviews] firstObject];
+        if ([label isKindOfClass:[UILabel class]]) [label setTextColor:userText];
     }
     [self.view setNeedsLayout];
-    (void)[UIColor clearColor];
 }
 
 #pragma mark - 布局
@@ -536,6 +553,16 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
 
     [CATransaction commit];
     [self notifyConfirmationShown];
+
+    /* [Chenlin8023] 排版探针：定位"气泡纯色 / 看不见字"类反馈，
+     * 回传 /var/mobile/Media/petdfy-diag.txt 即可对照。 */
+    PDDiagLog(@"[layout] replyBubble=%@ scroll=%@ label=%@ font=%.1f text=%lu color=%@",
+              NSStringFromCGRect([[self replyBubble] frame]),
+              NSStringFromCGRect([[self replyScroll] frame]),
+              NSStringFromCGRect([[self replyLabel] frame]),
+              [[self replyLabel] font].pointSize,
+              (unsigned long)[[[self replyLabel] attributedText] length],
+              [[self replyLabel] textColor] ?: @"nil");
 }
 
 
@@ -647,7 +674,10 @@ static inline double PDClampD(double v, double lo, double hi) {
     if (bubbleSize > 3.0) bubbleSize /= 15.0;                 // 旧值按"磅"存过
     bubbleSize = fmin(fmax(bubbleSize, 0.6), 2.0);
 
-    double fontSize = [prefs doubleForKey:@"ChatFontSize" fallback:1.0];
+    /* 原版键名 = FontSize（二进制 CFString 0x…，见 DFYPET/objc_methods_with_addr.txt
+     * 同源常量池）；ChatFontSize 是旧还原线自造键，读不到原版面板写的值。 */
+    double fontSize = [prefs doubleForKey:@"FontSize" fallback:0.0];
+    if (fontSize <= 0.0) fontSize = [prefs doubleForKey:@"ChatFontSize" fallback:1.0];
     if (fontSize > 3.0) fontSize /= 15.0;                      // 同上：15 → 1.0
     fontSize = fmin(fmax(fontSize, 0.7), 2.0);
 
@@ -657,7 +687,9 @@ static inline double PDClampD(double v, double lo, double hi) {
     [self setBubbleSize:bubbleSize];
     [self setFontSize:fontSize];
     [self setBubbleSpeed:bubbleSpeed];
-    BOOL allowSpeech = [prefs boolForKey:@"SpeechEnabled" fallback:YES];
+    /* 原版键 = AIChatSound（同上常量池）；SpeechEnabled 为旧还原线自造键。 */
+    BOOL allowSpeech = [prefs boolForKey:@"AIChatSound"
+                                fallback:[prefs boolForKey:@"SpeechEnabled" fallback:YES]];
     [self setTalkSound:allowSpeech];
     [self setSpeechSettings:@{ @"enabled": @(allowSpeech), @"speed": @([self bubbleSpeed]) }];
     (void)[[self speechSettings][@"enabled"] boolValue];
@@ -2092,6 +2124,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     }
     [[self view] addSubview:bubble];
     [[self userBubbles] addObject:bubble];
+    /* 原版新建用户气泡后立即配色（updateColors 本就遍历 userBubbles）；
+     * 漏掉这一步时 CAShapeLayer.fillColor 保持默认不透明黑 → 黑块盖住文字。 */
+    [self updateColors];
 
     UITapGestureRecognizer *tap =
         [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(userBubbleTapped:)];
