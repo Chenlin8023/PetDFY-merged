@@ -25,6 +25,7 @@
 #import <Foundation/Foundation.h>
 #import "PetDFY.h"
 #import "PDDeviceToolsDeclarations.h"
+#import "PDDiag.h"
 
 #pragma mark - _PDAIToolDeclarations
 
@@ -205,15 +206,35 @@ id _PDAIRequestBody(id prompt, id history, id tools, id options,
        forHTTPHeaderField:@"Authorization"];
     }
 
+    /* AIExtraHeaders：原版存一段 JSON **字符串**（PDChatService 0x27d00 段解析），
+     * 这里旧实现要求 NSDictionary → 类型恒不符 → 用户配在里面的
+     * Authorization 从未发出 → 中转站 401（build-58 实机残留）。
+     * 兼容两态：JSON 字符串（原版形态）/ NSDictionary（防御）。 */
     id extra = PDAIPreference(@"AIExtraHeaders", nil);
+    if ([extra isKindOfClass:[NSString class]] && [(NSString *)extra length]) {
+        NSData *blob = [(NSString *)extra dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = blob ? [NSJSONSerialization JSONObjectWithData:blob options:0 error:NULL] : nil;
+        if (parsed) extra = parsed;
+    }
     if ([extra isKindOfClass:[NSDictionary class]]) {
+        NSCharacterSet *newlines = [NSCharacterSet newlineCharacterSet];
         for (id hk in (NSDictionary *)extra) {
             if (![hk isKindOfClass:[NSString class]]) continue;
             id hv = ((NSDictionary *)extra)[hk];
-            if ([hv isKindOfClass:[NSString class]]) {
-                [request setValue:hv forHTTPHeaderField:hk];
-            }
+            if (![hv isKindOfClass:[NSString class]]) continue;
+            if ([hk rangeOfCharacterFromSet:newlines].location != NSNotFound) continue;
+            if ([hv rangeOfCharacterFromSet:newlines].location != NSNotFound) continue;
+            [request setValue:hv forHTTPHeaderField:hk];
         }
+        PDDiagLog(@"[auth] extraHeaders applied: %@ (bearer=%@ keyFile=%@)",
+                  [(NSDictionary *)extra allKeys] ?: @"[]",
+                  key.length ? @"yes" : @"no",
+                  keyPath ?: @"none");
+    } else {
+        PDDiagLog(@"[auth] extraHeaders missing/invalid type=%@ bearer=%@ keyFile=%@",
+                  NSStringFromClass([extra class]) ?: @"nil",
+                  key.length ? @"yes" : @"no",
+                  keyPath ?: @"none");
     }
 
     (void)dataDirectory;

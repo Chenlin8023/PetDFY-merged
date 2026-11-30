@@ -889,6 +889,13 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
         }
         PDDiagLog(@"[net] status=%ld bytes=%lu err=%@", (long)status,
                   (unsigned long)data.length, err ? [err localizedDescription] : @"none");
+        if (status >= 400 && data.length) {
+            /* 错误响应体前 240 字节：中转站的拒绝原因（无效令牌/模型/路径）在这里。 */
+            NSString *body = [[NSString alloc]
+                initWithData:[data subdataWithRange:NSMakeRange(0, MIN((NSUInteger)data.length, (NSUInteger)240))]
+                     encoding:NSUTF8StringEncoding] ?: @"";
+            PDDiagLog(@"[net] body[%ld]=%@", (long)status, body);
+        }
 
         /* 关键：把结果交给响应处理器（0x2c364）。
          * 还原版这里只校验了 JSON 就 finish:nil，回复正文被整段丢掉，
