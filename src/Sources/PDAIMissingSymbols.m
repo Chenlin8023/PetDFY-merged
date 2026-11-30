@@ -191,43 +191,66 @@ id _PDAIRequestBody(id prompt, id history, id tools, id options,
     NSString *key = @"";
     NSString *keyPath = nil;
 
-    /* ① 越狱根展开——原版数据目录的全 jbroot 候选 */
-    NSString *jbResolved = PDJailbreakExisting(
-        @"/var/mobile/Library/Application Support/PetDFY/ai_provider_key");
-    if (jbResolved) {
-        keyPath = jbResolved;
+    /* ① 偏好面板写入位置（build-61 修复 diag18 定谳的结构性错配）：
+     * 面板 PDStoreAIAPIKey → PDSecretFileURL(@"ai-provider-key") → 裸
+     * PDDataPath()/ai-provider-key（连字符）。宠物侧原先只扫 ai_provider_key
+     * （下划线，原版 full 包形态），与面板永不相交 → 用户面板填 key 仍 401。
+     * 这里用全 jbroot 候选扫描面板那条「连字符」路径，使面板写什么宠物读什么。 */
+    NSString *panelResolved = PDJailbreakExisting(
+        @"/var/mobile/Library/Application Support/PetDFY/ai-provider-key");
+    if (panelResolved) {
+        keyPath = panelResolved;
         key = [NSString stringWithContentsOfFile:keyPath
                                         encoding:NSUTF8StringEncoding
                                            error:NULL] ?: @"";
     }
 
-    /* ② dataDirectory 参数（调用点传入，可能已含 jbroot） */
+    /* ② 越狱根展开——原版数据目录的全 jbroot 候选（ai_provider_key 下划线） */
+    if (![key length]) {
+        NSString *jbResolved = PDJailbreakExisting(
+            @"/var/mobile/Library/Application Support/PetDFY/ai_provider_key");
+        if (jbResolved) {
+            keyPath = jbResolved;
+            key = [NSString stringWithContentsOfFile:keyPath
+                                            encoding:NSUTF8StringEncoding
+                                               error:NULL] ?: @"";
+        }
+    }
+
+    /* ③ dataDirectory 参数（调用点传入，可能已含 jbroot）：先连字符后下划线 */
     if (![key length] &&
         [dataDirectory isKindOfClass:[NSString class]] && [(NSString *)dataDirectory length]) {
-        keyPath = [(NSString *)dataDirectory stringByAppendingPathComponent:@"ai_provider_key"];
-        key = [NSString stringWithContentsOfFile:keyPath
-                                        encoding:NSUTF8StringEncoding
-                                           error:NULL] ?: @"";
+        for (NSString *fname in @[ @"ai-provider-key", @"ai_provider_key" ]) {
+            NSString *cand = [(NSString *)dataDirectory stringByAppendingPathComponent:fname];
+            NSString *v = [NSString stringWithContentsOfFile:cand
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:NULL];
+            if (v.length) { keyPath = cand; key = v; break; }
+            if (!keyPath) keyPath = cand;  // 记录最后尝试路径供探针显示
+        }
     }
 
-    /* ③ dylib 自身反推 jbroot + 数据路径（PDTweakJBRoot 从 dyld image list 取） */
+    /* ④ dylib 自身反推 jbroot + 数据路径（PDTweakJBRoot 从 dyld image list 取）：先连字符后下划线 */
     if (![key length]) {
         NSString *tweakRoot = PDTweakJBRoot();
         if (tweakRoot.length) {
-            NSString *candidate = [tweakRoot stringByAppendingString:
-                @"/var/mobile/Library/Application Support/PetDFY/ai_provider_key"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
-                keyPath = candidate;
-                key = [NSString stringWithContentsOfFile:keyPath
-                                                encoding:NSUTF8StringEncoding
-                                                   error:NULL] ?: @"";
+            for (NSString *fname in @[ @"ai-provider-key", @"ai_provider_key" ]) {
+                NSString *candidate = [tweakRoot stringByAppendingString:
+                    [@"/var/mobile/Library/Application Support/PetDFY/" stringByAppendingString:fname]];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
+                    keyPath = candidate;
+                    key = [NSString stringWithContentsOfFile:keyPath
+                                                    encoding:NSUTF8StringEncoding
+                                                       error:NULL] ?: @"";
+                    if (key.length) break;
+                }
             }
         }
     }
 
     key = [key stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 
-    /* ④ 偏好域兜底（旧还原线自造键，原版不用） */
+    /* ⑤ 偏好域兜底（旧还原线自造键，原版不用） */
     if (![key length]) {
         key = PDAIString(PDAIPreference(@"AIAPIKey", @""));
     }
