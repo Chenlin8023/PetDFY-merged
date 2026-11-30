@@ -26,6 +26,7 @@
 #import "PetDFY.h"
 #import "PDDeviceToolsDeclarations.h"
 #import "PDDiag.h"
+#import "PDJailbreak.h"
 
 #pragma mark - _PDAIToolDeclarations
 
@@ -179,28 +180,62 @@ id _PDAIRequestBody(id prompt, id history, id tools, id options,
     [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
 
     /* 原版认证（_PDLoadAIAPIKey @0x426b8 + _PDDataPath @0x42ca4 反编译）：
-     * API key 存数据根下 `ai_provider_key` 文件（UTF-8，原版面板写入），
-     * 偏好域里根本没有 AIAPIKey 键——旧还原线读偏好域永远为空 → 无认证头 →
-     * 中转站 401（实机 build-57 [net] status=401）。 */
+     * API key 存数据根下 `ai_provider_key` 文件（UTF-8，原版面板写入）。
+     * 原版 dylib 里硬编码 /var/mobile/Library/Application Support/PetDFY，
+     * roothide 转换器改写后变成 <jbroot>/var/mobile/...——源码版不经转换器，
+     * 必须自己扫全部 jbroot 变体才能找到 full 包写入的 key 文件。
+     * PDJailbreakExisting() 正好做这件事（PDJailbreak.h，已实测资产根生效）。
+     *
+     * build-59 diag16 定案：plain 路径 + dataDirectory 两条都找不到文件，
+     * 请求已达中转站但无 Bearer → 401 API_KEY_REQUIRED。 */
     NSString *key = @"";
     NSString *keyPath = nil;
-    if ([dataDirectory isKindOfClass:[NSString class]] && [(NSString *)dataDirectory length]) {
+
+    /* ① 越狱根展开——原版数据目录的全 jbroot 候选 */
+    NSString *jbResolved = PDJailbreakExisting(
+        @"/var/mobile/Library/Application Support/PetDFY/ai_provider_key");
+    if (jbResolved) {
+        keyPath = jbResolved;
+        key = [NSString stringWithContentsOfFile:keyPath
+                                        encoding:NSUTF8StringEncoding
+                                           error:NULL] ?: @"";
+    }
+
+    /* ② dataDirectory 参数（调用点传入，可能已含 jbroot） */
+    if (![key length] &&
+        [dataDirectory isKindOfClass:[NSString class]] && [(NSString *)dataDirectory length]) {
         keyPath = [(NSString *)dataDirectory stringByAppendingPathComponent:@"ai_provider_key"];
         key = [NSString stringWithContentsOfFile:keyPath
                                         encoding:NSUTF8StringEncoding
                                            error:NULL] ?: @"";
     }
+
+    /* ③ dylib 自身反推 jbroot + 数据路径（PDTweakJBRoot 从 dyld image list 取） */
     if (![key length]) {
-        /* 兜底 1：原版固定数据根（_PDDataPath 返回字面量，roothide 转换器会改写）。 */
-        key = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Application Support/PetDFY/ai_provider_key"
-                                        encoding:NSUTF8StringEncoding
-                                           error:NULL] ?: @"";
+        NSString *tweakRoot = PDTweakJBRoot();
+        if (tweakRoot.length) {
+            NSString *candidate = [tweakRoot stringByAppendingString:
+                @"/var/mobile/Library/Application Support/PetDFY/ai_provider_key"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:candidate]) {
+                keyPath = candidate;
+                key = [NSString stringWithContentsOfFile:keyPath
+                                                encoding:NSUTF8StringEncoding
+                                                   error:NULL] ?: @"";
+            }
+        }
     }
+
     key = [key stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+
+    /* ④ 偏好域兜底（旧还原线自造键，原版不用） */
     if (![key length]) {
-        /* 兜底 2：旧还原线自造偏好键。 */
         key = PDAIString(PDAIPreference(@"AIAPIKey", @""));
     }
+
+    PDDiagLog(@"[keyfile] resolved=%@ exists=%@ len=%lu",
+              keyPath ?: @"(none)",
+              keyPath ? ([[NSFileManager defaultManager] fileExistsAtPath:keyPath] ? @"yes" : @"no") : @"n/a",
+              (unsigned long)key.length);
     if (key.length) {
         [request setValue:[@"Bearer " stringByAppendingString:key]
        forHTTPHeaderField:@"Authorization"];
