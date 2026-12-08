@@ -23,6 +23,7 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <math.h>
 #import "PetDFY.h"
 #import "PDDeviceToolsDeclarations.h"
 #import "PDDiag.h"
@@ -114,6 +115,93 @@ BOOL _PDAIImageRetryAllowed(id endpoint, id request, id settings) {
     if ([flag isKindOfClass:[NSNumber class]]) return [flag boolValue];
     if ([flag isKindOfClass:[NSString class]]) return [(NSString *)flag boolValue];
     return YES;
+}
+
+static NSString *PDAIJSONValueType(id value) {
+    if (!value) return @"nil";
+    if (value == [NSNull null]) return @"NSNull";
+    return NSStringFromClass([value class]) ?: @"unknown";
+}
+
+static NSHashTable *PDAIJSONActiveContainers(void) {
+    NSPointerFunctionsOptions options = NSPointerFunctionsStrongMemory |
+                                       NSPointerFunctionsObjectPointerPersonality;
+    return [NSHashTable hashTableWithOptions:options];
+}
+
+static NSString *PDAIFirstInvalidJSONTypeImpl(id value, NSHashTable *active,
+                                                NSUInteger depth) {
+    if (!value || value == [NSNull null] || [value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    if ([value isKindOfClass:[NSNumber class]]) {
+        return isfinite([(NSNumber *)value doubleValue]) ? nil : PDAIJSONValueType(value);
+    }
+    if (depth >= 64) return @"nesting depth exceeded";
+
+    if ([value isKindOfClass:[NSArray class]]) {
+        if ([active containsObject:value]) return @"cyclic container";
+        [active addObject:value];
+        for (id item in (NSArray *)value) {
+            NSString *invalid = PDAIFirstInvalidJSONTypeImpl(item, active, depth + 1);
+            if (invalid) {
+                [active removeObject:value];
+                return invalid;
+            }
+        }
+        [active removeObject:value];
+        return nil;
+    }
+
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        if ([active containsObject:value]) return @"cyclic container";
+        [active addObject:value];
+        for (id key in (NSDictionary *)value) {
+            if (![key isKindOfClass:[NSString class]]) {
+                [active removeObject:value];
+                return PDAIJSONValueType(key);
+            }
+            NSString *invalid = PDAIFirstInvalidJSONTypeImpl(((NSDictionary *)value)[key],
+                                                              active, depth + 1);
+            if (invalid) {
+                [active removeObject:value];
+                return invalid;
+            }
+        }
+        [active removeObject:value];
+        return nil;
+    }
+
+    return PDAIJSONValueType(value);
+}
+
+static NSString *PDAIFirstInvalidJSONType(id value, NSHashTable *active,
+                                           NSUInteger depth) {
+    @try {
+        return PDAIFirstInvalidJSONTypeImpl(value, active, depth);
+    } @catch (__unused NSException *exception) {
+        return @"diagnostic exception";
+    }
+}
+
+static NSString *PDAISafeDiagnosticText(NSString *text) {
+    if (!text.length) return @"unknown";
+    text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    text = [text stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    return text.length > 160 ? [text substringToIndex:160] : text;
+}
+
+static NSError *PDAIJSONEncodingError(NSString *invalidType) {
+    NSMutableDictionary *info = [@{
+        NSLocalizedDescriptionKey: @"请求内容无法编码为 JSON。"
+    } mutableCopy];
+    if (invalidType.length) {
+        info[NSLocalizedFailureReasonErrorKey] =
+            [NSString stringWithFormat:@"JSON 值类型：%@", invalidType];
+    }
+    return [NSError errorWithDomain:@"com.susudear.petdfy.chat"
+                                code:16
+                            userInfo:info];
 }
 
 #pragma mark - _PDAIRequestBody
@@ -215,6 +303,7 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
 
 id _PDAIRequestBody(id prompt, id history, id tools, id options,
                     id dataDirectory, NSError **error) {
+    if (error) *error = nil;
     NSString *endpoint = PDAIResolveEndpoint();
     if (!endpoint.length) {
         if (error) {
@@ -246,9 +335,42 @@ id _PDAIRequestBody(id prompt, id history, id tools, id options,
     }
 
     NSError *jsonError = nil;
-    NSData *payload = [NSJSONSerialization dataWithJSONObject:body options:0 error:&jsonError];
-    if (!payload) {
-        if (error) *error = jsonError;
+    NSData *payload = nil;
+    NSString *invalidType = nil;
+    BOOL validJSON = NO;
+    @try {
+        validJSON = [NSJSONSerialization isValidJSONObject:body];
+        if (!validJSON) {
+            invalidType = PDAIFirstInvalidJSONType(body, PDAIJSONActiveContainers(), 0);
+        } else {
+            payload = [NSJSONSerialization dataWithJSONObject:body
+                                                      options:0
+                                                        error:&jsonError];
+        }
+    } @catch (NSException *exception) {
+        if (!invalidType) {
+            invalidType = PDAIFirstInvalidJSONType(body, PDAIJSONActiveContainers(), 0);
+        }
+        NSString *exceptionName = PDAISafeDiagnosticText(exception.name);
+        PDDiagLog(@"[request-json] exception=%@ invalidType=%@",
+                  exceptionName, invalidType ?: @"unknown");
+        if (error) *error = PDAIJSONEncodingError(invalidType ?: @"exception");
+        return nil;
+    }
+
+    if (!validJSON || !payload) {
+        if (!invalidType) {
+            invalidType = PDAIFirstInvalidJSONType(body, PDAIJSONActiveContainers(), 0);
+        }
+        if (!invalidType) {
+            invalidType = jsonError ? PDAISafeDiagnosticText(jsonError.domain) : @"unknown";
+        }
+        PDDiagLog(@"[request-json] failed valid=%@ type=%@ error=%@/%ld",
+                  validJSON ? @"yes" : @"no",
+                  invalidType ?: @"unknown",
+                  jsonError.domain ?: @"none",
+                  (long)jsonError.code);
+        if (error) *error = PDAIJSONEncodingError(invalidType);
         return nil;
     }
 
