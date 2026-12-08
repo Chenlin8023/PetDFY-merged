@@ -31,12 +31,36 @@ if [ -z "$SDKROOT" ]; then
 fi
 [ -n "$SDKROOT" ] && [ -d "$SDKROOT" ] || { echo "找不到 iOS SDK（设置 SDKROOT 或 THEOS）" >&2; exit 2; }
 
+# Linux 上系统 clang（如 18）编 arm64e 是旧 ABI（cpusubtype=0x2，链接出来不可加载），
+# 默认改用本机 clang19 工具链；要指定别的编译器就显式 CC=... 覆盖。
+if [ -z "${CC:-}" ] && [ "$(uname -s)" = "Linux" ] && [ -x "$HOME/tc19/linux/iphone/bin/clang" ]; then
+    CC="$HOME/tc19/linux/iphone/bin/clang"
+fi
 CC="${CC:-clang}"
 ARCH="${ARCH:-arm64e}"
 TRIPLE="${TRIPLE:-${ARCH}-apple-ios16.0}"
-# macOS 的 clang 不支持 -fuse-ld=lld（用 Xcode 的 ld64）；仅 Linux 需要
+# 链接器：macOS 用 Xcode 自带 ld64，不需要指定。Linux 上 clang 会优先用与自身同目录的 ld；
+# 若用的是系统 clang（/usr/bin 那里只有 GNU ld），必须显式指向一个 Mach-O ld64 —— 注意
+# -fuse-ld=<名字>（lld / ld64 / ld64.lld）在 Darwin target 下一律被驱动拒，只认绝对路径。
 LINKER_FLAG=""
-[ "$(uname -s)" = "Linux" ] && LINKER_FLAG="-fuse-ld=lld"
+if [ "$(uname -s)" = "Linux" ]; then
+    for _ld in "$(dirname "$(command -v "$CC" || echo /usr/bin/clang)")/ld" \
+               "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin/ld" \
+               "$HOME/tc19/linux/iphone/bin/ld"; do
+        # 注意：不能写成 "$_ld" -v | grep -q——pipefail 下 grep 提前退出会让 ld 吃 SIGPIPE，
+        # 整条管道判失败，候选被错杀。
+        if [ -x "$_ld" ]; then
+            _ldver=$("$_ld" -v 2>&1 || true)
+            case $_ldver in
+                *PROJECT:ld64*)
+                    LINKER_FLAG="-fuse-ld=$_ld"
+                    break
+                    ;;
+            esac
+        fi
+    done
+    [ -n "$LINKER_FLAG" ] || echo "警告：Linux 上没找到 Mach-O ld64；把 CC 指向 ~/tc19 的 clang 再试" >&2
+fi
 
 OUT="build/prefs"
 mkdir -p "$OUT"

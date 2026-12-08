@@ -13,20 +13,17 @@
 #
 # 注意：src/Aux 是 Windows 保留设备名，仓库中已重命名为 src/Auxiliary。
 
-# 只出 arm64：Linux 上的 clang/ld64.lld 编 arm64e 时 cpusubtype 不写 0x80000002，
-# lipo 会判定两个 slice 同架构而拒绝合并。arm64 在 arm64e 设备上可正常加载。
-# 设备侧（A12+）的 Preferences.app / SpringBoard 只接受 arm64e；arm64 会被 dlopen_preflight 拒绝
+# 只出 arm64e：设备侧（A12+）的 Preferences.app / SpringBoard 只接受 arm64e，
+# arm64 切片会被 dlopen_preflight 拒绝。本机 clang19 能编出正确 ABI（cpusubtype=0x80000002）；
+# clang 11 只能产旧 ABI（0x2），链接出来也不可加载——本地自检必须用 ~/tc19。
 export ARCHS ?= arm64e
 export TARGET = iphone:clang:latest:16.0
 export INSTALL_TARGET_PROCESSES = SpringBoard
 
-# Linux 需要 -fuse-ld=lld（系统 ld 是 GNU ld，不认 Mach-O 参数）；macOS 用 Xcode 自带 ld64
-UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Linux)
-  PD_LINKER = -fuse-ld=lld
-else
-  PD_LINKER =
-endif
+# 链接器交给 clang 自己找：它优先用与自身同目录的 ld（Theos 工具链 / ~/tc19 内都是 Mach-O ld64）。
+# 不要写 -fuse-ld=lld|ld64 这类「名字」——Darwin target 下 clang 直接报 invalid linker name，
+# 真要指定只能是绝对路径（clang≥12 的 --ld-path=/abs/ld，clang11 的 -fuse-ld=/abs/ld）。
+PD_LINKER =
 
 BUNDLE_DIR = layout/Library/Application Support/PetDFY.bundle
 
@@ -44,8 +41,7 @@ PetDFY_FRAMEWORKS = Foundation UIKit Metal MetalKit MetalPerformanceShaders Quar
                     CoreFoundation CoreText Accelerate PhotosUI
 PetDFY_PRIVATE_FRAMEWORKS = MobileCoreServices
 # -lz：PDZipExtract 的进程内 ZIP 解压依赖 libz（iOS SDK 自带 libz.tbd）
-# -fuse-ld=lld：Darwin target 下 clang 会解析为 ld64.lld（Mach-O），
-# 否则 Linux 上会误用系统 GNU ld / ELF ld.lld，报 unknown argument '-dynamic'
+# 链接器见文件头 PD_LINKER 说明（clang 用同目录 ld，不能写 -fuse-ld=<名字>）
 PetDFY_LDFLAGS = -Wl,-undefined,dynamic_lookup -lz $(PD_LINKER)
 PetDFY_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
 
