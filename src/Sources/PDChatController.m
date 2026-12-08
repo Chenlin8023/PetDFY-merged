@@ -436,13 +436,14 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
                         [btn layer].borderWidth = unit;
                         contentH += btnH + 6 * unit;
                     }
-                }
 
-                // own 的条目自带输入框（layoutComposer 直吃 labelW；width−60u 的扣减在它内部）
-                if ([[[self current] objectForKeyedSubscript:@"own"] boolValue]) {
-                    double composerH = [self layoutComposer:labelW unit:unit];
-                    [[self inputFrame] setFrame:CGRectMake(0, contentH + 8 * unit, labelW, composerH)];
-                    contentH += composerH + 8 * unit;
+                    // 原版仅在 ask 选项已上屏后布局自有输入框。
+                    if ([[[self current] objectForKeyedSubscript:@"own"] boolValue]) {
+                        double composerH = [self layoutComposer:labelW unit:unit];
+                        [[self inputFrame] setFrame:CGRectMake(0, contentH + 8 * unit,
+                                                               labelW, composerH)];
+                        contentH += composerH + 8 * unit;
+                    }
                 }
 
                 CGFloat bubbleH = 35 * unit + [[[self replyLabel] font] lineHeight];
@@ -2254,7 +2255,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 /// Observed：setOptionsVisible:、current.options.count、逐项 stringWithFormat: +
 ///           button:action: + setTag: + titleLabel setNumberOfLines: +
 ///           setContentHorizontalAlignment:、replyScroll addSubview:、optionButtons addObject:、
-///           current 的 wantsInput → inputFrame 上屏并 setHidden:、composer setText:/placeholder。
+///           current.own → inputFrame 上屏并 setHidden:，composer 显示省略号与本地化占位文字。
 /// Inferred：按钮高度 44、行距 8（常量未逐位还原）。
 - (void)showOptions {
     [self setOptionsVisible:YES];
@@ -2266,7 +2267,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         NSString *title = [option isKindOfClass:[NSString class]]
             ? option
             : [NSString stringWithFormat:@"%@", [option objectForKeyedSubscript:@"title"]];
-        UIButton *button = [self button:title action:@selector(optionTapped:)];
+        UIButton *button = [self button:title action:@selector(pickOption:)];
         [button setTag:(NSInteger)index];
         [button titleLabel].numberOfLines = 0;
         [button setContentHorizontalAlignment:UIControlContentHorizontalAlignmentLeft];
@@ -2274,16 +2275,17 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         [[self optionButtons] addObject:button];
     }
 
-    BOOL wantsInput = [[[self current] objectForKeyedSubscript:@"wantsInput"] boolValue];
-    if (wantsInput) {
+    BOOL allowOwn = [[[self current] objectForKeyedSubscript:@"own"] boolValue];
+    if (allowOwn) {
         [[self replyScroll] addSubview:[self inputFrame]];
         [[self inputFrame] setHidden:NO];
+        PDComposerTextView *composer = (PDComposerTextView *)[self composer];
         NSString *text = [[self current] objectForKeyedSubscript:@"inputText"];
-        [[self composer] setText:text ?: @""];
+        [composer setText:text ?: @"…"];
         NSString *placeholder = [[self current] objectForKeyedSubscript:@"placeholder"];
-        if (placeholder) {
-            [[self composer] setText:placeholder];
-        }
+        UILabel *placeholderView = [composer placeholder];
+        [placeholderView setText:placeholder ?: PDLocalizedString(@"输入想说的话…")];
+        [placeholderView setHidden:NO];
     }
 
     [self updateColors];
