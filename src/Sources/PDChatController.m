@@ -255,10 +255,7 @@ static UIColor *PDColorHex(unsigned int v) {
     if (self.replyBubble) [bubbles addObject:self.replyBubble];
     for (PDSpeechBubbleView *bubble in bubbles) {
         if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
-        /* Stage 1A diagnostic: leave the reply outline stroke intact but remove its fill.
-         * If text appears, the filled reply shape is covering UIKit content at composition time. */
-        UIColor *fill = (bubble == self.replyBubble) ? [UIColor clearColor] : bubbleFill;
-        bubble.outline.fillColor   = fill.CGColor;
+        bubble.outline.fillColor   = bubbleFill.CGColor;
         bubble.outline.strokeColor = bubbleStroke.CGColor;
     }
 
@@ -569,15 +566,25 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     [CATransaction commit];
     [self notifyConfirmationShown];
 
-    /* [Chenlin8023] 排版探针：定位"气泡纯色 / 看不见字"类反馈，
-     * 回传 /var/mobile/Media/petdfy-diag.txt 即可对照。 */
-    PDDiagLog(@"[layout] replyBubble=%@ scroll=%@ label=%@ font=%.1f text=%lu color=%@",
-              NSStringFromCGRect([[self replyBubble] frame]),
-              NSStringFromCGRect([[self replyScroll] frame]),
-              NSStringFromCGRect([[self replyLabel] frame]),
-              [[self replyLabel] font].pointSize,
-              (unsigned long)[[[self replyLabel] attributedText] length],
-              [[self replyLabel] textColor] ?: @"nil");
+    PDSpeechBubbleView *replyBubble = self.replyBubble;
+    UIView *outlineHost = replyBubble.subviews.firstObject;
+    UIScrollView *replyScroll = self.replyScroll;
+    UILabel *replyLabel = self.replyLabel;
+    UIColor *replyFill = replyBubble.outline.fillColor
+        ? [UIColor colorWithCGColor:replyBubble.outline.fillColor] : nil;
+    NSUInteger visibleDots = 0;
+    for (id dot in self.dots) if (![dot isHidden]) visibleDots++;
+    PDDiagLog(@"[layout] replyBubble=%@ hidden=%d alpha=%.2f bgAlpha=%.2f scroll=%@ hidden=%d alpha=%.2f opaque=%d label=%@ hidden=%d alpha=%.2f text=%lu color=%@ dotsVisible=%lu host=%@ hostOpaque=%d outlineAttached=%d outlineZ=%.1f fill=%@",
+              NSStringFromCGRect(replyBubble.frame), replyBubble.hidden, replyBubble.alpha,
+              CGColorGetAlpha(replyBubble.backgroundColor.CGColor),
+              NSStringFromCGRect(replyScroll.frame), replyScroll.hidden, replyScroll.alpha,
+              replyScroll.opaque, NSStringFromCGRect(replyLabel.frame), replyLabel.hidden,
+              replyLabel.alpha, (unsigned long)replyLabel.attributedText.length,
+              replyLabel.textColor ?: @"nil", (unsigned long)visibleDots,
+              outlineHost ? NSStringFromClass(outlineHost.class) : @"none",
+              outlineHost ? outlineHost.opaque : -1,
+              replyBubble.outline.superlayer == outlineHost.layer,
+              replyBubble.outline.zPosition, replyFill ?: @"nil");
 }
 
 
