@@ -285,8 +285,11 @@ static UIColor *PDColorHex(unsigned int v) {
     for (PDSpeechBubbleView *bubble in self.userBubbles) {
         if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
         bubble.outline.fillColor = userFill.CGColor;
-        UILabel *label = [[bubble subviews] firstObject];
-        if ([label isKindOfClass:[UILabel class]]) [label setTextColor:userText];
+        for (UIView *contentView in bubble.subviews) {
+            if ([contentView isKindOfClass:[UILabel class]]) {
+                [(UILabel *)contentView setTextColor:userText];
+            }
+        }
     }
     [self.view setNeedsLayout];
 }

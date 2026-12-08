@@ -10,6 +10,7 @@
 @interface PDSpeechBubbleView : UIView {
     BOOL _tail;
     BOOL _drawnTail;
+    UIView * _outlineHost;
     CAShapeLayer * _outline;
     double _unit;
     double _tailX;

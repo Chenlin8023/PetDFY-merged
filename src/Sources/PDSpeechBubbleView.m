@@ -32,13 +32,19 @@
 
     self.backgroundColor = [UIColor clearColor];
 
+    /* 使用第一个透明背景子视图承载填充轮廓，保证 UIKit 后续添加的 scroll/label
+     * 子视图始终绘制在轮廓之上；不要把背景填充与 UIKit 子视图 layer 混在同一层级。 */
+    _outlineHost = [[UIView alloc] initWithFrame:self.bounds];
+    _outlineHost.backgroundColor = [UIColor clearColor];
+    _outlineHost.userInteractionEnabled = NO;
+    _outlineHost.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self insertSubview:_outlineHost atIndex:0];
+
     CAShapeLayer *shape = [CAShapeLayer layer];
     _outline = shape;
     _outline.lineJoin = kCALineJoinRound;
     _outline.lineCap = kCALineCapRound;
-    /* 填充轮廓只作气泡底图，必须低于 scroll/label 等子视图内容。 */
-    _outline.zPosition = -1.0;
-    [self.layer addSublayer:_outline];
+    [_outlineHost.layer addSublayer:_outline];
 
     return self;
 }
@@ -46,6 +52,7 @@
 - (void)layoutSubviews
 {
     [super layoutSubviews];
+    _outlineHost.frame = self.bounds;
     [self updateOutline];
 }
 
@@ -135,7 +142,7 @@
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    self.outline.frame = self.bounds;
+    self.outline.frame = _outlineHost.bounds;
     self.outline.path = path;
     self.outline.lineWidth = hasTail ? unit * 2.5 : 0.0;
 
