@@ -15,9 +15,9 @@ permissions:
 jobs:
   build:
     name: build deb (macOS + Xcode toolchain -> real arm64e)
-    # Intel 池（macos-13）容量远比 arm64(macos-latest) 充裕，排队短；
+    # Intel 池（macos-15-intel）容量比 arm64(macos-latest) 充裕，排队短；
     # Theos 交叉编译 arm64e 不需要 arm64 宿主，Intel 一样产 arm64e 切片。
-    runs-on: macos-13
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
