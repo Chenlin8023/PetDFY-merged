@@ -255,7 +255,10 @@ static UIColor *PDColorHex(unsigned int v) {
     if (self.replyBubble) [bubbles addObject:self.replyBubble];
     for (PDSpeechBubbleView *bubble in bubbles) {
         if (![bubble isKindOfClass:[PDSpeechBubbleView class]]) continue;
-        bubble.outline.fillColor   = bubbleFill.CGColor;
+        /* Stage 1A diagnostic: leave the reply outline stroke intact but remove its fill.
+         * If text appears, the filled reply shape is covering UIKit content at composition time. */
+        UIColor *fill = (bubble == self.replyBubble) ? [UIColor clearColor] : bubbleFill;
+        bubble.outline.fillColor   = fill.CGColor;
         bubble.outline.strokeColor = bubbleStroke.CGColor;
     }
 
