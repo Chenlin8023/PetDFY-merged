@@ -519,7 +519,14 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     NSUInteger linesSoFar = 0;
 
     for (UIView *bubble in [[self userBubbles] reverseObjectEnumerator]) {
-        UILabel *label = [[bubble subviews] firstObject];
+        UILabel *label = nil;
+        for (UIView *contentView in bubble.subviews) {
+            if ([contentView isKindOfClass:[UILabel class]]) {
+                label = (UILabel *)contentView;
+                break;
+            }
+        }
+        if (!label) continue;
         [label setFont:[UIFont systemFontOfSize:userFontBase * [self fontSize]]];
         [label setAttributedText:PDAttributedLine([label text], [label font], [label textColor])];
 
