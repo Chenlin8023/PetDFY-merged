@@ -122,6 +122,8 @@ static CALayer *PDDotLayer(id dot);
 
     self.replyScroll = [UIScrollView new];
     [self.replyScroll setShowsVerticalScrollIndicator:NO];
+    self.replyScroll.backgroundColor = [UIColor clearColor];
+    self.replyScroll.opaque = NO;
     [self.replyScroll setDelegate:self];
     [self.replyScroll setContentInsetAdjustmentBehavior:2];
     [self.replyBubble addSubview:self.replyScroll];

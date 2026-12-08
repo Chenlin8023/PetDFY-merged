@@ -36,6 +36,8 @@
     _outline = shape;
     _outline.lineJoin = kCALineJoinRound;
     _outline.lineCap = kCALineCapRound;
+    /* 填充轮廓只作气泡底图，必须低于 scroll/label 等子视图内容。 */
+    _outline.zPosition = -1.0;
     [self.layer addSublayer:_outline];
 
     return self;

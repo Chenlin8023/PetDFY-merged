@@ -487,24 +487,26 @@ static UITableView *PDFirstTableView(UIView *view) {
     NSString *apiKey = PDLoadAIAPIKey();
 
     [PDChatService fetchModelCatalogAtBaseURL:baseURL apiKey:apiKey completion:^(NSArray *models, NSError *error) {
-        PDRootListController *strongSelf = weakSelf;
-        if (!strongSelf) {
-            return;
-        }
-        if (error) {
-            UIAlertController *alert =
-                [UIAlertController alertControllerWithTitle:PDLocalizedString(@"获取模型失败")
-                                                     message:[error localizedDescription]
-                                              preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:PDLocalizedString(@"好")
-                                                      style:UIAlertActionStyleDefault
-                                                    handler:nil]];
-            [strongSelf presentViewController:alert animated:YES completion:nil];
-        } else {
-            PDModelListController *controller = [[PDModelListController alloc] initWithStyle:UITableViewStyleInsetGrouped]; // 2
-            [controller setModels:models];
-            [[strongSelf navigationController] pushViewController:controller animated:YES];
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            PDRootListController *strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            if (error) {
+                UIAlertController *alert =
+                    [UIAlertController alertControllerWithTitle:PDLocalizedString(@"获取模型失败")
+                                                         message:[error localizedDescription]
+                                                  preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:PDLocalizedString(@"好")
+                                                          style:UIAlertActionStyleDefault
+                                                        handler:nil]];
+                [strongSelf presentViewController:alert animated:YES completion:nil];
+            } else {
+                PDModelListController *controller = [[PDModelListController alloc] initWithStyle:UITableViewStyleInsetGrouped]; // 2
+                [controller setModels:models];
+                [[strongSelf navigationController] pushViewController:controller animated:YES];
+            }
+        });
     }];
 }
 
