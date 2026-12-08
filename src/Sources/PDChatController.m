@@ -2183,7 +2183,8 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 ///           animationWithKeyPath:、setValues:/setKeyTimes:/setDuration:。
 /// Inferred：关键路径 @"opacity"、值 @[@0.25,@1,@0.25]、时长 0.9、无限循环。
 - (void)setThinking:(BOOL)thinking {
-    [[self replyScroll] setHidden:!thinking];
+    // 文字与思考点显隐相反；结束思考时必须解除文字容器的隐藏。
+    [[self replyScroll] setHidden:thinking];
 
     NSArray *dots = [self dots];
     for (NSUInteger index = 0; index < [dots count]; index++) {
