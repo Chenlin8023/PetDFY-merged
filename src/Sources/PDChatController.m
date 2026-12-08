@@ -2668,7 +2668,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 }
 
 - (void)enqueueUserText:(NSString *)text images:(NSArray *)images {
-    if (text.length) [self addUserLine:text];
+    (void)text;
     (void)images;
 }
 
