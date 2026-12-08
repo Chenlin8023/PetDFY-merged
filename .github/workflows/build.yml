@@ -2,7 +2,7 @@ name: build-deb
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, fix/ask-display-parity ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -139,6 +139,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish Release (rollback anchor)
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
