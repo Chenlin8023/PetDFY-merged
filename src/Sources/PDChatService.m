@@ -46,6 +46,7 @@
               settings:(id)settings retryBytes:(id)retryBytes sentImages:(id)sentImages
               endpoint:(id)endpoint generation:(unsigned long long)generation
               recovering:(BOOL)recovering;
+- (void)runNextToolForGeneration:(unsigned long long)generation;
 /// [非二进制] 内部辅助：模型目录拉取失败时的统一出口，被两个 fetch 方法共用。
 + (void)pd_deliverCatalogError:(NSError *)error completion:(void (^)(id, NSError *))completion;
 @end
@@ -56,6 +57,67 @@ static NSString *const kPDMaintenanceRequestKey  = @"DataMaintenanceRequest";
 static NSString *const kPDMaintenanceResultKey   = @"DataMaintenanceResult";
 static NSString *const kPDMaintenancePrefsDomain = @"com.susudear.petdfyprefs";
 static NSString *const kPDMaintenanceNotificationName = @"com.susudear.petdfy/command";
+
+static NSString *PDChatTextFromContent(id content) {
+    if ([content isKindOfClass:[NSString class]]) return content;
+    if (![content isKindOfClass:[NSArray class]]) return @"";
+
+    NSMutableString *text = [NSMutableString string];
+    for (id part in (NSArray *)content) {
+        if (![part isKindOfClass:[NSDictionary class]]) continue;
+        NSString *type = ((NSDictionary *)part)[@"type"];
+        NSString *value = ((NSDictionary *)part)[@"text"];
+        if (([type isEqual:@"text"] || [type isEqual:@"output_text"])
+            && [value isKindOfClass:[NSString class]]) {
+            [text appendString:value];
+        }
+    }
+    return [text copy];
+}
+
+static NSDictionary *PDNormalizeAssistantResponse(id response, NSString **shape, NSError **error) {
+    NSDictionary *message = nil;
+    NSString *sourceShape = @"unknown";
+
+    if ([response isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *root = (NSDictionary *)response;
+        id choices = root[@"choices"];
+        if ([choices isKindOfClass:[NSArray class]] && [(NSArray *)choices count] > 0) {
+            id first = [(NSArray *)choices objectAtIndex:0];
+            id candidate = [first isKindOfClass:[NSDictionary class]]
+                ? ((NSDictionary *)first)[@"message"] : nil;
+            if ([candidate isKindOfClass:[NSDictionary class]]) {
+                message = candidate;
+                sourceShape = @"choices.message";
+            }
+        } else if ([root[@"role"] isKindOfClass:[NSString class]]) {
+            message = root;
+            sourceShape = @"direct-message";
+        }
+    }
+
+    NSString *role = [message[@"role"] isKindOfClass:[NSString class]] ? message[@"role"] : @"";
+    id content = message[@"content"];
+    id toolCalls = message[@"tool_calls"];
+    BOOL validContent = [content isKindOfClass:[NSString class]]
+        || [content isKindOfClass:[NSArray class]]
+        || content == [NSNull null];
+    BOOL validCalls = [toolCalls isKindOfClass:[NSArray class]];
+    if (!message || ![role isEqualToString:@"assistant"] || (!validContent && !validCalls)) {
+        if (shape) *shape = sourceShape;
+        if (error) {
+            *error = [NSError errorWithDomain:@"com.susudear.petdfy.chat"
+                                         code:14
+                                     userInfo:@{NSLocalizedDescriptionKey:
+                                         @"服务返回了无法识别的助手消息格式；请检查接口是否兼容 OpenAI Chat Completions。"}];
+        }
+        return nil;
+    }
+
+    if (shape) *shape = sourceShape;
+    return [message copy];
+}
+
 @implementation PDChatService
 
 // [非二进制] 组装带中文说明的错误对象（二进制里是 error:code: 的小工具）
@@ -362,61 +424,93 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
         }
     }
 
-    [self handleMessage:response];
+    NSString *shape = nil;
+    NSError *responseError = nil;
+    NSDictionary *message = PDNormalizeAssistantResponse(response, &shape, &responseError);
+    if (!message) {
+        PDDiagLog(@"[response] invalid shape=%@ rootType=%@",
+                  shape ?: @"unknown",
+                  NSStringFromClass([response class]) ?: @"nil");
+        [self finish:responseError ?: [self error:@"模型返回的消息无法解析。" code:14]];
+        return;
+    }
+
+    NSArray *toolCalls = [message[@"tool_calls"] isKindOfClass:[NSArray class]]
+        ? message[@"tool_calls"] : @[];
+    NSString *text = PDChatTextFromContent(message[@"content"]);
+    NSString *finishReason = @"direct";
+    id rawChoices = [response isKindOfClass:[NSDictionary class]] ? response[@"choices"] : nil;
+    if ([rawChoices isKindOfClass:[NSArray class]] && [(NSArray *)rawChoices count] > 0) {
+        id first = [(NSArray *)rawChoices objectAtIndex:0];
+        id rawFinish = [first isKindOfClass:[NSDictionary class]] ? first[@"finish_reason"] : nil;
+        if ([rawFinish isKindOfClass:[NSString class]]) finishReason = rawFinish;
+    }
+    PDDiagLog(@"[response] normalized shape=%@ role=assistant contentLength=%lu toolCalls=%lu finish=%@",
+              shape ?: @"unknown", (unsigned long)text.length, (unsigned long)toolCalls.count,
+              finishReason);
+    [self handleMessage:message];
 }
 
 - (void)handleMessage:(NSDictionary *)message {
-    if (![message isKindOfClass:[NSDictionary class]]) return;
-
-    NSString *role = message[@"role"];
-    id content = message[@"content"];
-
-    // 1) 记录到历史
-    NSMutableDictionary *rec = [NSMutableDictionary dictionary];
-    if ([role isKindOfClass:[NSString class]]) rec[@"role"] = role;
-
-    // content 可能是字符串或数组（多模态）
-    if ([content isKindOfClass:[NSString class]]) {
-        rec[@"content"] = content;
-    } else if ([content isKindOfClass:[NSArray class]]) {
-        NSMutableString *text = [NSMutableString string];
-        for (id part in content) {
-            if (![part isKindOfClass:[NSDictionary class]]) continue;
-            if ([part[@"type"] isEqual:@"text"] && [part[@"text"] isKindOfClass:[NSString class]]) {
-                [text appendString:part[@"text"]];
-            }
-        }
-        rec[@"content"] = text;
+    if (![message isKindOfClass:[NSDictionary class]]) {
+        [self finish:[self error:@"模型返回的助手消息无法解析。" code:14]];
+        return;
     }
 
-    // 推理内容
+    NSString *role = [message[@"role"] isKindOfClass:[NSString class]] ? message[@"role"] : @"";
+    if (![role isEqualToString:@"assistant"]) {
+        [self finish:[self error:@"模型响应中没有 assistant 消息。" code:14]];
+        return;
+    }
+
+    id content = message[@"content"];
+    NSString *text = PDChatTextFromContent(content);
+    id calls = message[@"tool_calls"];
+    BOOL hasCalls = [calls isKindOfClass:[NSArray class]] && [(NSArray *)calls count] > 0;
+
+    // 保存助手消息；多模态 content parts 保留原结构。
+    NSMutableDictionary *record = [NSMutableDictionary dictionaryWithObject:role forKey:@"role"];
+    if ([content isKindOfClass:[NSString class]] || [content isKindOfClass:[NSArray class]]) {
+        record[@"content"] = content;
+    }
     id reasoning = message[@"reasoning_content"];
     if ([reasoning isKindOfClass:[NSString class]] && [reasoning length]) {
-        rec[@"reasoning_content"] = reasoning;
+        record[@"reasoning_content"] = reasoning;
     }
-
-    // 2) 工具调用
-    id calls = message[@"tool_calls"];
-    if ([calls isKindOfClass:[NSArray class]] && [calls count]) {
-        rec[@"tool_calls"] = calls;
-        _calls = [calls copy];
-        _callIndex = 0;
+    if (hasCalls) {
+        record[@"tool_calls"] = calls;
+        [self setCalls:[calls copy]];
+        [self setCallIndex:0];
     }
-
-    if (rec.count) [_mutableHistory addObject:rec];
+    [[self mutableHistory] addObject:record];
     [self persistHistory];
+    [self setLastText:text ?: @""];
 
-    // 3) 有工具调用就进入执行循环
-    if (_calls.count > 0) {
+    if (hasCalls) {
         [self runNextTool];
-    } else {
-        [self finish:nil];
+        return;
     }
 
-    NSString *summary = [message isKindOfClass:[NSDictionary class]] ? message[@"text"] : nil;
-    [self setLastText:summary ?: @""];
-    NSString *messageId = [[NSUUID UUID] UUIDString];
-    (void)messageId;
+    /* 兼容仅返回 assistant.content 的端点：普通正文不可见，转入现有 pet_say 气泡链。 */
+    if (text.length) {
+        void (^handler)(NSString *, NSDictionary *, void (^)(id, NSError *)) = self.toolHandler;
+        if (!handler) {
+            [self finish:[self error:@"桌宠说话处理器未注册，无法显示模型回复。" code:15]];
+            return;
+        }
+        unsigned long long generation = self.generation;
+        __weak typeof(self) weakSelf = self;
+        handler(@"pet_say", @{ @"script": @[ @{ @"text": text } ] }, ^(id result, NSError *toolError) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                typeof(self) service = weakSelf;
+                if (!service || !service.busy || service.generation != generation) return;
+                [service finish:toolError];
+            });
+        });
+        return;
+    }
+
+    [self finish:[self error:@"模型返回了空消息；响应中没有正文或工具调用。" code:14]];
 }
 
 
@@ -425,85 +519,96 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
 /// 473 条指令。执行下一个工具调用。
 /// 字符串：end_turn / describe_screen / [turn ended] / [skipped]
 - (void)runNextTool {
-    if (_callIndex >= _calls.count) {
-        // 本轮结束
-        _calls = nil;
-        [self finish:nil];
+    [self runNextToolForGeneration:self.generation];
+}
+
+- (void)runNextToolForGeneration:(unsigned long long)generation {
+    if (!self.busy || self.generation != generation) return;
+
+    NSArray *calls = self.calls;
+    NSUInteger index = self.callIndex;
+    if (index >= calls.count) {
+        [self setCalls:nil];
+        [self setCallIndex:0];
+        [self setRound:self.round + 1];
+        [self requestRound];
         return;
     }
 
-    NSDictionary *call = _calls[_callIndex];
-    _callIndex++;
+    id rawCall = calls[index];
+    [self setCallIndex:index + 1];
+    if (![rawCall isKindOfClass:[NSDictionary class]]) {
+        [self finish:[self error:@"模型返回的工具调用格式无法解析。" code:15]];
+        return;
+    }
+    NSDictionary *call = rawCall;
+    id function = call[@"function"];
+    NSString *name = [function isKindOfClass:[NSDictionary class]]
+        && [function[@"name"] isKindOfClass:[NSString class]] ? function[@"name"] : nil;
+    id rawArguments = [function isKindOfClass:[NSDictionary class]] ? function[@"arguments"] : nil;
+    NSDictionary *arguments = nil;
+    if ([rawArguments isKindOfClass:[NSString class]]) {
+        NSData *data = [(NSString *)rawArguments dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if ([parsed isKindOfClass:[NSDictionary class]]) arguments = parsed;
+    } else if ([rawArguments isKindOfClass:[NSDictionary class]]) {
+        arguments = rawArguments;
+    }
+    if (!arguments) arguments = @{};
 
-    id fn = call[@"function"];
-    if (![fn isKindOfClass:[NSDictionary class]]) {
+    if (!name.length) {
         [self recordTool:call receipt:@{@"error": @"invalid tool call"}];
-        [self runNextTool];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self runNextToolForGeneration:generation];
+        });
         return;
     }
 
-    NSString *name = fn[@"name"];
-    id argsRaw = fn[@"arguments"];
-    NSDictionary *args = nil;
-
-    if ([argsRaw isKindOfClass:[NSString class]]) {
-        NSData *d = [(NSString *)argsRaw dataUsingEncoding:NSUTF8StringEncoding];
-        id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
-        if ([parsed isKindOfClass:[NSDictionary class]]) args = parsed;
-    } else if ([argsRaw isKindOfClass:[NSDictionary class]]) {
-        args = argsRaw;
-    }
-    if (!args) args = @{};
-
-    // 特殊工具：end_turn 直接结束
     if ([name isEqualToString:@"end_turn"]) {
-        _calls = nil;
+        [self recordTool:call receipt:@{@"result": @"[turn ended]"}];
+        if (self.callIndex < self.calls.count) {
+            [self skipRemaining:@"[skipped] end_turn 已结束当前回合。"];
+        } else {
+            [self setCalls:nil];
+            [self setCallIndex:0];
+        }
         [self finish:nil];
         return;
     }
 
-    // 分发
-    typeof(self) weakSelf = self;
-    void (^done)(id, NSError *) = ^(id result, NSError *err) {
-        PDChatService *s = weakSelf;
-        if (!s) return;
-        NSMutableDictionary *receipt = [NSMutableDictionary dictionary];
-        if (err) receipt[@"error"] = err.localizedDescription;
-        else if (result) receipt[@"result"] = result;
-        [s recordTool:call receipt:receipt];
-        [s runNextTool];
+    __weak typeof(self) weakSelf = self;
+    __block BOOL completed = NO;
+    void (^done)(id, NSError *) = ^(id result, NSError *toolError) {
+        typeof(self) service = weakSelf;
+        if (!service) return;
+        @synchronized (service) {
+            if (completed) return;
+            completed = YES;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!service.busy || service.generation != generation) return;
+            NSMutableDictionary *receipt = [NSMutableDictionary dictionary];
+            if (toolError) receipt[@"error"] = toolError.localizedDescription ?: @"tool failed";
+            else if (result) receipt[@"result"] = result;
+            [service recordTool:call receipt:receipt];
+            [service runNextToolForGeneration:generation];
+        });
     };
 
     if ([name isEqualToString:@"describe_screen"]) {
-        // 读屏工具
-        if (_deviceToolHandler) _deviceToolHandler(name, args, done);
+        if (self.deviceToolHandler) self.deviceToolHandler(name, arguments, done);
         else done(nil, [NSError errorWithDomain:@"PDChatService" code:-1
                                        userInfo:@{NSLocalizedDescriptionKey: @"读屏不可用"}]);
-        return;
-    }
-
-    // 普通工具
-    if (_toolHandler) {
-        _toolHandler(name, args, done);
-    } else if (_deviceToolHandler) {
-        _deviceToolHandler(name, args, done);
+    } else if (self.toolHandler) {
+        self.toolHandler(name, arguments, done);
+    } else if (self.deviceToolHandler) {
+        self.deviceToolHandler(name, arguments, done);
     } else {
         done(nil, [NSError errorWithDomain:@"PDChatService" code:-2
                                   userInfo:@{NSLocalizedDescriptionKey: @"工具处理器未注册"}]);
     }
-
-    if ([self busy]) {
-        NSUInteger nextIndex = [self callIndex] + 1;
-        [self setCallIndex:nextIndex];
-    }
-    if ([[self lastText] length] == 0) {
-        [self skipRemaining:@YES];
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [self persistHistory];
-    });
-    [self requestRound];
 }
+
 
 
 /// 132 条指令。记录工具执行结果。
@@ -829,11 +934,11 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
 //   0x2c0d8  status-300 越界判断          → 300..400 走 HTTP 错误分支
 //   0x2c118  json[@"error"] → [@"message"] → _PDAIString
 //   0x2c1a0  [self error:msg code:status]
-//   0x2c1f8  _PDAINormalizeResponse(json, settings, &err)
+//   0x2c1f8  _PDAINormalizeResponse(json, settings, &err) 的还原位置：
+//            本源码在 handleResponse: 中完成 Chat Completions envelope 归一化，
+//            保留 direct assistant message 兼容，并对未知 2xx 结构报错。
 //   0x2c2e0  dispatch_async(global, ^{ … })  → 0x2c364 处理块（下批）
 // ---------------------------------------------------------------------------
-
-extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
 
 - (void)sendPreparedRequest:(NSURLRequest *)request
                   settings:(id)settings
@@ -938,6 +1043,8 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
     [self setRound:0];
     [self setLastText:@""];
     [self appendPendingEvents];
+    // 清除已并入本轮 prompt 的旧唤醒标记；回合期间的新事件会重新置位。
+    [self setWakePending:NO];
 
     void (^turnState)(BOOL, NSError *) = self.turnStateHandler;
     if (turnState) {
@@ -972,21 +1079,26 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
 
 /// 120 条指令。结束本轮。
 - (void)finish:(NSError *)error {
-    // 0x2c828：收尾顺序 wakePending → setBusy:NO → setTask:nil → setCalls:0 → persist → 回调
+    /* 本轮结束后默认只做收尾。只有回合期间新增了可唤醒事件，才在结束回调后开下一轮；
+     * 无条件 startTurn 会把空 assistant 响应变成周期性空请求。 */
+    BOOL restartForPendingEvents = self.wakePending && self.pendingEvents.count > 0
+        && !self.maintainingData && self.isConfigured && !_pdAuthBlocked;
     [self setWakePending:NO];
     [self setBusy:NO];
     [self setTask:nil];
-    [self setCalls:0];
+    [self setCalls:nil];
+    [self setCallIndex:0];
     (void)[[self lastText] length];
     (void)[self busy];
     [self persistHistory];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ });
+
     void (^legacy)(NSError *) = [self legacyCompletion];
     [self setLegacyCompletion:nil];
     if (legacy) legacy(nil);
-    if ([self respondsToSelector:@selector(startTurn)]) [self performSelector:@selector(startTurn)];
+
     void (^handler)(BOOL, NSError *) = [self turnStateHandler];
     if (handler) handler(NO, error);
+    if (restartForPendingEvents) [self startTurn];
 }
 
 
@@ -1203,7 +1315,7 @@ extern id _PDAINormalizeResponse(id json, id settings, NSError **error);
     // 0x2ea40: 从 callIndex 起把剩余 calls 逐条按 reason 记账，然后清空 calls 与索引
     NSArray *calls = self.calls;
     for (NSUInteger i = (NSUInteger)self.callIndex; i < calls.count; i++) {
-        [self recordTool:calls[i] receipt:reason];
+        [self recordTool:calls[i] receipt:@{@"result": reason ?: @"[skipped]"}];
     }
     self.calls = nil;
     self.callIndex = 0;

@@ -31,8 +31,79 @@
 #pragma mark - _PDAIToolDeclarations
 
 id _PDAIToolDeclarations(void) {
-    NSArray *tools = PDDeviceToolDeclarations();
-    return [tools isKindOfClass:[NSArray class]] ? tools : @[];
+    NSArray *deviceTools = PDDeviceToolDeclarations();
+    NSMutableArray *tools = [NSMutableArray array];
+    if ([deviceTools isKindOfClass:[NSArray class]]) {
+        [tools addObjectsFromArray:deviceTools];
+    }
+
+    NSMutableSet *names = [NSMutableSet set];
+    for (NSDictionary *tool in tools) {
+        NSString *name = tool[@"function"][@"name"];
+        if ([name isKindOfClass:[NSString class]]) [names addObject:name];
+    }
+
+    NSArray *petTools = @[
+        @{
+            @"type": @"function",
+            @"function": @{
+                @"name": @"pet_say",
+                @"description": @"让桌宠通过气泡向用户说话。",
+                @"parameters": @{
+                    @"type": @"object",
+                    @"properties": @{
+                        @"script": @{
+                            @"type": @"array",
+                            @"items": @{
+                                @"type": @"object",
+                                @"properties": @{
+                                    @"text": @{@"type": @"string"},
+                                    @"hold": @{@"type": @"number"}
+                                },
+                                @"required": @[@"text"]
+                            }
+                        },
+                        @"index": @{@"type": @"integer"},
+                        @"dropped": @{@"type": @"array", @"items": @{@"type": @"string"}}
+                    },
+                    @"required": @[@"script"]
+                }
+            }
+        },
+        @{
+            @"type": @"function",
+            @"function": @{
+                @"name": @"pet_ask",
+                @"description": @"让桌宠通过气泡向用户提问并显示选项。",
+                @"parameters": @{
+                    @"type": @"object",
+                    @"properties": @{
+                        @"question": @{@"type": @"string"},
+                        @"options": @{@"type": @"array", @"items": @{@"type": @"string"}},
+                        @"allowOwnAnswer": @{@"type": @"boolean"}
+                    },
+                    @"required": @[@"question"]
+                }
+            }
+        },
+        @{
+            @"type": @"function",
+            @"function": @{
+                @"name": @"end_turn",
+                @"description": @"结束当前回合。",
+                @"parameters": @{@"type": @"object", @"properties": @{}}
+            }
+        }
+    ];
+
+    for (NSDictionary *tool in petTools) {
+        NSString *name = tool[@"function"][@"name"];
+        if (![names containsObject:name]) {
+            [tools addObject:tool];
+            [names addObject:name];
+        }
+    }
+    return [tools copy];
 }
 
 #pragma mark - _PDAIImageRetryAllowed
@@ -100,18 +171,37 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
             id content = ((NSDictionary *)item)[@"content"];
             if (!content) content = ((NSDictionary *)item)[@"text"];
 
+            NSMutableDictionary *message = [NSMutableDictionary dictionaryWithObject:role forKey:@"role"];
+            id toolCalls = ((NSDictionary *)item)[@"tool_calls"];
+            if ([toolCalls isKindOfClass:[NSArray class]] && [(NSArray *)toolCalls count]) {
+                message[@"tool_calls"] = toolCalls;
+            }
+            id toolCallID = ((NSDictionary *)item)[@"tool_call_id"];
+            if ([toolCallID isKindOfClass:[NSString class]]) message[@"tool_call_id"] = toolCallID;
+            id toolName = ((NSDictionary *)item)[@"name"];
+            if ([toolName isKindOfClass:[NSString class]]) message[@"name"] = toolName;
+            id reasoning = ((NSDictionary *)item)[@"reasoning_content"];
+            if ([reasoning isKindOfClass:[NSString class]] && [reasoning length]) {
+                message[@"reasoning_content"] = reasoning;
+            }
+
             id images = ((NSDictionary *)item)[@"images"];
             BOOL hasImages = [images isKindOfClass:[NSArray class]] && [(NSArray *)images count] > 0;
             if (hasImages && [role isEqualToString:@"user"]) {
-                NSString *text = [content isKindOfClass:[NSString class]] ? content : @"";
-                NSArray *parts = PDAIImageContentParts(text, images);
-                if (parts) {
-                    [messages addObject:@{ @"role": role, @"content": parts }];
-                    continue;
-                }
+                NSString *body = [content isKindOfClass:[NSString class]] ? content : @"";
+                NSArray *parts = PDAIImageContentParts(body, images);
+                if (parts) message[@"content"] = parts;
+            } else if (content && content != [NSNull null]) {
+                message[@"content"] = content;
+            } else if (content == [NSNull null]) {
+                message[@"content"] = [NSNull null];
             }
-            if (!content) continue;
-            [messages addObject:@{ @"role": role, @"content": content }];
+
+            /* assistant tool_calls 消息即使 content 为 nil 也必须保留，
+             * 否则下一轮请求会丢掉调用声明，只剩孤立的 tool 回执。 */
+            if (message[@"content"] || message[@"tool_calls"] || message[@"tool_call_id"]) {
+                [messages addObject:message];
+            }
         }
     }
     if ([prompt isKindOfClass:[NSString class]] && [(NSString *)prompt length]) {
