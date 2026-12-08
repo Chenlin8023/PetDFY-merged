@@ -86,7 +86,7 @@
         NSDictionary *attrs = @{NSFontAttributeName: f,
                                 NSParagraphStyleAttributeName: ps,
                                 NSForegroundColorAttributeName: self.textColor ?: [UIColor labelColor]};
-        if (self.text.length) {
+        if (self.text.length && [self markedTextRange] == nil) {
             self.attributedText = [[NSAttributedString alloc] initWithString:self.text attributes:attrs];
         }
     }

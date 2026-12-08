@@ -1123,17 +1123,17 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
 ///   0x2d18c  memory.removeConversationHandoffs
 - (void)performDataMaintenance:(NSString *)op
                           path:(NSString *)path
-                    completion:(void (^)(id, NSError *))completion {
+                    completion:(void (^)(NSError *error))completion {
     if ([self maintainingData]) {
         if (completion) {
-            completion(nil, [self errorWithMessage:@"正在处理上一项操作，请稍候。" code:-10]);
+            completion([self errorWithMessage:@"正在处理上一项操作，请稍候。" code:-10]);
         }
         return;
     }
 
     NSArray *allowed = @[@"delete_file", @"clear_history", @"clean_workspace"];
     if (![op isKindOfClass:[NSString class]] || ![allowed containsObject:op]) {
-        if (completion) completion(nil, [self errorWithMessage:@"操作无效。" code:-11]);
+        if (completion) completion([self errorWithMessage:@"操作无效。" code:-11]);
         return;
     }
 
@@ -1143,7 +1143,7 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
         if (path.length && [[self memory] isProtectedFile:path]) {
             [self setMaintainingData:NO];
             if (completion) {
-                completion(nil, [self errorWithMessage:@"常驻记忆文件不能删除，可以编辑内容。" code:-12]);
+                completion([self errorWithMessage:@"常驻记忆文件不能删除，可以编辑内容。" code:-12]);
             }
             return;
         }
@@ -1153,8 +1153,8 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
         [[self memory] removeConversationHandoffs:NULL];
         [self setMaintainingData:NO];
         if (completion) {
-            if (ok) completion(result, nil);
-            else completion(nil, [self errorWithMessage:@"删除失败。" code:-13]);
+            if (ok) completion(nil);
+            else completion([self errorWithMessage:@"删除失败。" code:-13]);
         }
         return;
     }
@@ -1194,7 +1194,7 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
         }
 
         [self setMaintainingData:NO];
-        if (completion) completion(@{@"cleared": @YES}, nil);
+        if (completion) completion(nil);
         return;
     }
 
@@ -1202,12 +1202,15 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
         NSError *cleanError = nil;
         BOOL cleaned = [[self memory] removeGeneratedFiles:&cleanError];
         [self setMaintainingData:NO];
-        if (completion) completion(@{@"cleaned": @(cleaned)}, cleanError);
+        if (!cleaned && !cleanError) {
+            cleanError = [self errorWithMessage:@"清理失败。" code:-14];
+        }
+        if (completion) completion(cleanError);
         return;
     }
 
     [self setMaintainingData:NO];
-    if (completion) completion(nil, [self errorWithMessage:@"操作无效。" code:-11]);
+    if (completion) completion([self errorWithMessage:@"操作无效。" code:-11]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
