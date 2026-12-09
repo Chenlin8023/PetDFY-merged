@@ -33,6 +33,7 @@ extern char **environ;
 #import <dispatch/dispatch.h>
 #import <sys/socket.h>
 #import <sys/types.h>
+#import <sys/wait.h>
 #import <signal.h>
 #import <spawn.h>
 #import <unistd.h>
@@ -281,13 +282,20 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     dispatch_io_write(channel, 0, dispatch_data_create(framed.bytes, framed.length, ioQueue, ^{}), ioQueue,
                       ^(BOOL done, dispatch_data_t data, int err) { });
 
-    // 拉起 helper：socket 端接 fd 0/1（helper 从 stdin 读命令、stdout 回事件），
-    // stderr 丢弃；原实现的 fd 3 + /dev/null stdin 会让 helper 收不到任何帧。
+    // 拉起 helper：socket 同时接到 fd 0/1 与 fd 3（不同版本 helper 读的 fd 可能不同）；
+    // stderr 落盘便于诊断 helper 退出原因；工作目录切到 helper 所在目录，
+    // 避免它按相对路径找资源失败。
+    NSString *voiceErrPath = @"/var/mobile/Media/petdfy-voice.err";
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 0);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 1);
-    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
+    posix_spawn_file_actions_addopen(&actions, 2,
+        [voiceErrPath fileSystemRepresentation],
+        O_WRONLY | O_CREAT | O_APPEND, 0644);
+    posix_spawn_file_actions_addchdir_np(&actions,
+        [[helper stringByDeletingLastPathComponent] fileSystemRepresentation]);
     posix_spawn_file_actions_addclose(&actions, sockets[0]);
     posix_spawn_file_actions_addclose(&actions, sockets[1]);
     posix_spawnattr_t attrs;
@@ -306,11 +314,12 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     posix_spawn_file_actions_destroy(&actions);
     close(sockets[1]);
     if (rc != 0) {
-        PDDiagLog(@"[voice] posix_spawn 失败 rc=%d errno=%d (%s)", rc, errno, strerror(errno));
+        PDDiagLog(@"[voice-spawn] fail rc=%d errno=%d (%s)", rc, errno, strerror(errno));
         [self setChannel:nil];
         return NO;
     }
-    PDDiagLog(@"[voice] helper 已拉起 pid=%d", (int)child);
+    PDDiagLog(@"[voice-spawn] pid=%d helper=%@ stderr=%@",
+              (int)child, helper, voiceErrPath);
     [self setPid:child];
 
     // 监听子进程退出
@@ -318,6 +327,10 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
                                                           DISPATCH_PROC_EXIT, ioQueue);
     if (procSource) {
         dispatch_source_set_event_handler(procSource, ^{
+            int status = 0;
+            pid_t waited = waitpid((pid_t)child, &status, WNOHANG);
+            PDDiagLog(@"[voice-child] exit pid=%d waited=%d status=%d",
+                      (int)child, (int)waited, status);
             [self setStopped:YES];
         });
         dispatch_resume(procSource);
@@ -337,7 +350,7 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
             }
         }
         if (done && err != 0) {
-            PDDiagLog(@"[voice] read done err=%d", err);
+            PDDiagLog(@"[voice-read] done err=%d (%s)", err, strerror(err));
         }
     });
 

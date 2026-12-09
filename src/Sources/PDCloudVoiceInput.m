@@ -191,16 +191,12 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
 
     self.startError = nil;
 
+    /* SpringBoard 里这个枚举实测返回异常值（diag(9)：1735552628），不可作为
+     * 硬闸门；继续启动，让 AudioQueue/session 用真实错误码说话。 */
     AVAudioSessionRecordPermission permission =
         [AVAudioSession sharedInstance].recordPermission;
-    PDDiagLog(@"[voice] start lang=%@ recordPermission=%ld",
-              language ?: @"?", (long)permission);
-    if (permission != AVAudioSessionRecordPermissionGranted) {
-        self.startError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                              code:PDVoiceErrorPermission
-                                          userInfo:nil];
-        return NO;
-    }
+    PDDiagLog(@"[voice-perm] lang=%@ recordPermission=%llu（继续启动）",
+              language ?: @"?", (unsigned long long)permission);
 
     self.active     = YES;
     self.finishing  = NO;

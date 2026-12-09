@@ -64,6 +64,9 @@ static CALayer *PDDotLayer(id dot);
 @property (nonatomic, copy) NSString *lastError;
 - (NSString *)lastText;
 - (void)enqueueUserText:(NSString *)text images:(NSArray *)images;
+/// 语音录制状态条（可见的「正在聆听/正在转写」提示，长按时不再像普通打字）。
+- (void)showVoiceHUD:(NSString *)text;
+- (void)hideVoiceHUD;
 @end
 
 /* [Chenlin8023] 相册选图：PHPicker 无需相册权限（进程外选择器）。 */
@@ -996,6 +999,50 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 #pragma mark - 语音输入
 
+#define kPDVoiceHUDTag 0x7E57
+
+/* 录音/转写状态条：长按后屏幕上方显示「正在聆听…松手结束」，
+ * 结束录音后切到「正在转写…」，避免用户误以为只是普通打字模式。 */
+- (void)showVoiceHUD:(NSString *)text {
+    if (![self isViewLoaded] || [self closed]) return;
+    UIView *host = [self view];
+    UILabel *hud = (UILabel *)[host viewWithTag:kPDVoiceHUDTag];
+    if (![hud isKindOfClass:[UILabel class]]) {
+        hud = [[UILabel alloc] initWithFrame:CGRectZero];
+        hud.tag = kPDVoiceHUDTag;
+        hud.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+        hud.textColor = [UIColor whiteColor];
+        hud.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.72];
+        hud.textAlignment = NSTextAlignmentCenter;
+        hud.layer.cornerRadius = 14.0;
+        hud.clipsToBounds = YES;
+        hud.userInteractionEnabled = NO;
+        [host addSubview:hud];
+    }
+    hud.text = text ?: @"";
+    CGSize fit = [hud sizeThatFits:CGSizeMake([host bounds].size.width - 40.0, 40.0)];
+    CGFloat w = MIN([host bounds].size.width - 32.0, ceil(fit.width) + 28.0);
+    CGFloat top = [host safeAreaInsets].top + 12.0;
+    hud.frame = CGRectMake(([host bounds].size.width - w) / 2.0, top, w, 28.0);
+    if (![hud.layer animationForKey:@"pd.voice.pulse"]) {
+        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        pulse.fromValue = @(1.0);
+        pulse.toValue = @(0.55);
+        pulse.duration = 0.7;
+        pulse.autoreverses = YES;
+        pulse.repeatCount = HUGE_VALF;
+        [hud.layer addAnimation:pulse forKey:@"pd.voice.pulse"];
+    }
+    [host bringSubviewToFront:hud];
+}
+
+- (void)hideVoiceHUD {
+    if (![self isViewLoaded]) return;
+    UIView *hud = [[self view] viewWithTag:kPDVoiceHUDTag];
+    [hud.layer removeAllAnimations];
+    [hud removeFromSuperview];
+}
+
 /// 232 条指令。启动语音输入。
 /// 反汇编：closed → pendingDictation → dictation → isActive
 /// 逐条还原（imp 0x18a30 段，约 400 条指令）。
@@ -1066,6 +1113,7 @@ static inline double PDClampD(double v, double lo, double hi) {
     [self setDictationPlaceholder:[[self.composer placeholder] text] ?: @""];
 
     [[self.composer placeholder] setText:PDLocalizedString(@"正在开启语音输入…")];
+    [self showVoiceHUD:@"🎙 正在聆听… 松手结束"];
 
     [self setPendingDictation:YES];
     [self setDictationManualSend:NO];
@@ -1098,7 +1146,11 @@ static inline double PDClampD(double v, double lo, double hi) {
         [dictation setStateHandler:^(BOOL active) {
             PDChatController *strong = weakSelf;
             if (!strong || [strong dictationRequest] != request) return;
-            if (!active) [strong setPendingDictation:NO];
+            if (!active) {
+                [strong setPendingDictation:NO];
+            } else {
+                [strong showVoiceHUD:@"🎙 正在聆听… 松手结束"];
+            }
         }];
         [dictation setCompletionHandler:^(NSString *transcript, NSError *error) {
             PDChatController *strong = weakSelf;
@@ -1111,6 +1163,7 @@ static inline double PDClampD(double v, double lo, double hi) {
             if ([transcript isKindOfClass:[NSString class]] && transcript.length) {
                 [strong finishDictationText:transcript];
             }
+            [strong hideVoiceHUD];
         }];
         if (![dictation startWithLanguage:language] && dictation.startError) {
             [self dictationFailed:dictation.startError];
@@ -1137,6 +1190,7 @@ static inline double PDClampD(double v, double lo, double hi) {
         return;
     }
     PDDiagLog(@"[voice] end：结束录音等待转写");
+    [self showVoiceHUD:@"✍️ 正在转写…"];
     [self setDictationManualSend:NO];   // 结果只回填输入框，不自动发送
     [dictation finish];
 }
@@ -1575,6 +1629,7 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 // Observed 0x1ae54（尾段两个 setVoiceInputActive 分支为 Inferred）
 - (void)cancelVoiceInput {
+    [self hideVoiceHUD];
     // 0x19a6c：停逐字定时器 → flush → 应用已显示文本 → 复位听写状态与请求号
     [self stopDictationRevealTimer];
     PDVoiceTextReveal *reveal = [self dictationReveal];
