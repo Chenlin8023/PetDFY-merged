@@ -340,6 +340,43 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 2. 松手显示「✍️ 正在转写…」，final 后文字留在输入框，不自动发送。
 3. 若失败：输入框会显示「语音输入失败，请重试。」（或麦克风权限提示），并回传 `petdfy-diag.txt` 中的 `[voice-*]` 行与 `/var/mobile/Media/petdfy-voice.err`。重点看 `[voice] event error domain/code`（helper 报错）、`[voice] event fail`（连接层）、`[voice] complete`（是否收到 final）。
 
+## build-89：helper 帧协议修正（type=命令码，JSON 裸参数）（2026-12-09）
+
+### 实机证据（diag(12)，build-88）
+- 长按后 HUD 正常出现、键盘不再弹、输入框显示「语音输入失败，请重试」——上一轮 ABI 修复生效。
+- 同秒日志：
+  - `[voice] event error domain=PetDFY.VoiceService code=101`
+  - `[voice-read] done err=89` / `[voice-child] exit ... status=256`（256 = exit code 1，helper 自己退出，不是 SIGTERM）
+  - `[voice] complete err=PetDFY.VoiceService/101` → `[voice] failed`
+- 结论：helper 启动成功但拒绝了 start 命令 → 报 error 101 后 `exit(1)`。
+
+### 根因（对 `vendor/base/petdfy-voice` 反汇编确证）
+`-[PDVoiceWorker command:data:]`（arm64e 0x10018fa04）：
+- 帧解析（`_main` 0x100190920）：`[BE32 len][u8 type][payload]`，`type` 直接作为命令码传给 `command:data:`。
+- 命令码：1=start、2=PCM、3=finish、4=asset。**帧类型字节就是命令码**。
+- start 分支读取 JSON 的**顶层** `model`（≤0x40、转小写）和 `traditional`；任何一项缺失/类型不符 → `failWithError: code=101` → `exit(1)`。
+- 旧还原发送 `{"command":1,"payload":{"model":…,"traditional":…}}`，且 type 恒为 1：
+  - helper 在顶层找不到 `model` → 101（本次实机）；
+  - asset 请求也会因 type 恒 1 走错分支。
+
+### 修复（提交 `e9a48c1`）
+- `PDVoiceServiceConnection.m`：`startCommand:payload:` 直接把 payload 序列化为 JSON（无 command/payload 包装）；帧类型字节改为 `(unsigned char)command`；非法 payload 记录 `[voice] startCommand payload 非法`。
+- `PDVoiceServiceConnection.m`：`PDVoiceNormalizeErrorEvent` 保留 helper 的 `error` 说明到 `userInfo[@"helper"]`（此前被丢弃）。
+- `PDCloudVoiceInput.m`：错误事件日志带 `stage=`/`helper=`。
+- `PDChatController.m`：`dictationFailed:` 把 `/var/mobile/Media/petdfy-voice.err` 尾部 512 字节写入 diag（`[voice-stderr]`），下一轮无需再单独取文件。
+
+### 构建
+- CI：run `48290824383` / build `89`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48290824383>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e、artifact 全部通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b89/com.ojbkclub.petdfy_0.1.9-merge2+build.89_iphoneos-arm64e.deb`
+- SHA-256：`20d35b1b95d79d436529ea5367fcbbb247a5452df3a2371ea1b7c5d94399b6ea`
+- dylib arm64e UUID：`e95908fe-5bb1-3e46-b26f-f2e61f337c1d`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.89_iphoneos-arm64e.deb`，SHA-256 `0414604897450888a7904309ea06f2d88b1fb34d86c248bad922daa0ad3a3fe1`（不含本轮源码修复）。
+
+### 实机验收点
+1. 长按后应先看到 `[voice-event] type=ready`，随后 `[voice] capture start status=0`、`[voice] 收到首批 PCM`；HUD 持续到松手。
+2. 保持长按时输入框逐步出现 partial 文字；松手后 `[voice] complete ... transcriptLen>0` 并把 final 留在输入框。
+3. 若 helper 仍在网络/身份阶段失败：`[voice] event error ... code=... helper=<说明>` 与 `[voice-stderr]` 会直接给出原因（例如 voice-identity / wetype 连接）；把这两行回传即可继续。
+
 ## 新会话接手顺序
 
 ```text
