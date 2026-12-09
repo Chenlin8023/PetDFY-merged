@@ -297,7 +297,18 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             }
             if ([type isEqual:@"ready"]) {
                 if (!strongSelf->_captureStarted) {
-                    [strongSelf beginCapture];
+                    /* 原版 beginCapture 很可能是在主队列上做的（AVAudioSession/
+                     * AudioQueue 在 SpringBoard 里对线程敏感：后台队列调用时
+                     * AudioQueueNewInputWithDispatchQueue 会直接把进程带走）。
+                     * 这里显式排到主队列，失败点仍由 [voice-cap] 探针定位。 */
+                    PDCloudVoiceInput *target = strongSelf;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!target) return;
+                        if (![target current:generation]) return;
+                        if (!target->_running) return;
+                        if (target->_captureStarted) return;
+                        [target beginCapture];
+                    });
                 }
                 return;
             }
@@ -418,6 +429,8 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         __weak PDCloudVoiceInput *weakSelf = self;
         AudioQueueRef queue = NULL;
         dispatch_queue_t callbackQueue = _captureQueue ?: dispatch_get_main_queue();
+        PDDiagLog(@"[voice-cap] callBegin queue=%@ mainThread=%d",
+                  callbackQueue, (int)[NSThread isMainThread]);
         OSStatus status = AudioQueueNewInputWithDispatchQueue(&queue, &format, 0,
                                                               callbackQueue,
                                                               ^(AudioQueueRef q, AudioQueueBufferRef buffer,
