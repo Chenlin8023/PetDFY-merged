@@ -617,21 +617,26 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         _noiseFloor = rms * kPDVoiceNoiseFloorRise + _noiseFloor * kPDVoiceNoiseFloorDecay;
     }
 
-    if (_service.ready) {
-        [_service sendPCM:pcm];
-        return;
-    }
-
-    /* helper 的 ready 要等 WeType WebSocket 握手（实机约 1–2 秒）。这之前录到的
-     * PCM 先攒着，ready 到达后按 3200B 分片补发，否则开头两秒语音会直接丢掉。 */
-    @synchronized (self) {
-        if (_pendingPCM == nil) {
-            _pendingPCM = [NSMutableData data];
+    /* 所有 PCM 的「补发/直发」都串到 _workQueue 上：ready 事件也在同一队列处理，
+     * 这样握手前的积压一定会先于握手后的实时音频发出，不会乱序。 */
+    dispatch_async(_workQueue ?: dispatch_get_main_queue(), ^{
+        PDCloudVoiceInput *target = self;
+        if (target == nil || !target->_running) {
+            return;
         }
-        if (_pendingPCM.length < 512 * 1024) {
-            [_pendingPCM appendData:pcm];
+        if (target->_service.ready) {
+            [target->_service sendPCM:pcm];
+            return;
         }
-    }
+        @synchronized (target) {
+            if (target->_pendingPCM == nil) {
+                target->_pendingPCM = [NSMutableData data];
+            }
+            if (target->_pendingPCM.length < 512 * 1024) {
+                [target->_pendingPCM appendData:pcm];
+            }
+        }
+    });
 }
 
 /* 0x240f0：timer 每 100ms 一次。
