@@ -1232,7 +1232,8 @@ static BOOL PDToolNeedsExclusiveAX(NSString *tool) {
     NSString *type = [args isKindOfClass:[NSDictionary class]] ? args[@"type"] : nil;
     BOOL userOnly = ([type isKindOfClass:[NSString class]] && [type length] > 0 &&
                      [type isEqualToString:@"user"]);
-    NSArray *apps = [[PDNative_AppManager sharedInstance] listInstalledApps:@(userOnly)];
+    NSArray *apps = [[PDNative_AppManager sharedInstance]
+        listInstalledApps:@{ @"include_system": @(!userOnly) }];
     NSString *json = [self jsonTextForObject:apps ?: @[]];
     if (![json isKindOfClass:[NSString class]]) {
         return [self mcpError:nil code:(NSInteger)-32603 message:@"序列化失败"];

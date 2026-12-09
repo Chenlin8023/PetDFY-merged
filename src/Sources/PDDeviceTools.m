@@ -159,9 +159,10 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
                             result = PDDeviceToolsEnvelope(@"设备工具未返回有效结果。");
                         }
                     } @catch (NSException *exception) {
-                        PDDiagLog(@"[device-tool] exception tool=%@ name=%@",
+                        PDDiagLog(@"[device-tool] exception tool=%@ name=%@ reason=%@",
                                   [name isKindOfClass:[NSString class]] ? name : @"unknown",
-                                  exception.name ?: @"unknown");
+                                  exception.name ?: @"unknown",
+                                  exception.reason ?: @"unknown");
                         result = PDDeviceToolsEnvelope(@"设备工具执行异常。");
                     }
                 }

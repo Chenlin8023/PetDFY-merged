@@ -335,14 +335,6 @@ static void PDAppendFingerEvent(IOHIDEventRef parent,
             if (completion) completion(ok, err);
         });
     });
-
-    [self performTouchAtPoint:point phase:0 error:NULL];
-    [self performTouchAtPoint:point phase:2 error:NULL];
-    if ([PDNative_MCPLogger isDebugLoggingEnabled]) {
-        [PDNative_MCPLogger logMessage:[NSString stringWithFormat:@"[HID] tap at (%.0f,%.0f) name=%@",
-                                        point.x, point.y, [self name] ?: @"tap"]];
-        (void)[[self reason] length];
-    }
 }
 
 
@@ -368,17 +360,6 @@ static void PDAppendFingerEvent(IOHIDEventRef parent,
             });
         });
     });
-
-    [self performTouchAtPoint:point phase:0 error:NULL];
-    usleep((useconds_t)(MAX(0.02, interval) * 1000000));
-    [self performTouchAtPoint:point phase:2 error:NULL];
-    [self performTouchAtPoint:point phase:0 error:NULL];
-    [self performTouchAtPoint:point phase:2 error:NULL];
-    if ([PDNative_MCPLogger isDebugLoggingEnabled]) {
-        [PDNative_MCPLogger logMessage:[NSString stringWithFormat:@"[HID] doubletap interval=%.3f name=%@",
-                                        interval, [self name] ?: @"doubletap"]];
-        (void)[[self reason] length];
-    }
 }
 
 

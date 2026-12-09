@@ -865,9 +865,30 @@ static id PDJSONSafeValue(id value, NSString **issue) {
     return PDJSONSafeValueImpl(value, PDJSONActiveContainers(), 0, issue);
 }
 
+/* 截图等工具结果图片只用于紧接着的下一轮请求：不落盘、不跨轮次重复附带。
+ * 复制历史，剥掉 role=="tool" 消息里的 images 字段，其余内容保持不变。 */
+static NSArray *PDStripToolImages(NSArray *history) {
+    if (![history isKindOfClass:[NSArray class]]) return history;
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:[history count]];
+    BOOL changed = NO;
+    for (id item in history) {
+        if ([item isKindOfClass:[NSDictionary class]] &&
+            [((NSDictionary *)item)[@"role"] isEqual:@"tool"] &&
+            ((NSDictionary *)item)[@"images"] != nil) {
+            NSMutableDictionary *m = [item mutableCopy];
+            [m removeObjectForKey:@"images"];
+            [out addObject:[m copy]];
+            changed = YES;
+        } else {
+            [out addObject:item];
+        }
+    }
+    return changed ? [out copy] : history;
+}
+
 - (void)persistHistory {
     // 0x27c14：拷贝历史 → 走 storageQueue 异步写 historyURL
-    NSArray *snapshot = [[self mutableHistory] copy];
+    NSArray *snapshot = PDStripToolImages([[self mutableHistory] copy]);
     NSURL *destination = [self historyURL];
     NSObject<OS_dispatch_queue> *q = [self storageQueue];
     if (!destination) return;
@@ -1015,6 +1036,10 @@ extern id _PDAIRequestBody(id prompt, id history, id tools, id options,
         [self finish:overflow];
         return overflow;
     }
+
+    // 截图等工具图片只进紧接着的这一轮请求：请求体已含图片，从内存历史移除，
+    // 避免后续轮次重复把同一张旧截图附给模型（配合 persistHistory 不落盘）。
+    _mutableHistory = [PDStripToolImages(_mutableHistory) mutableCopy];
 
     // 0x2b890：内层 block —— busy + generation 双门后投递
     unsigned long long gen = [self generation];
