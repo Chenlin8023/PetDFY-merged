@@ -21,9 +21,9 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`581b06fe01c080689a22e9b249e01c91e6bfe5ec`（请求前 tool_calls 孤儿修复，build-79）
-- 前一提交：`3072b8ad1d53ddf9398d797c6eaef444b290d413`（build-78 工具回执 JSON 保护）
-- 提交说明：`fix(chat): repair orphaned tool_calls before request`
+- 当前提交：`2a03876e2da255a2315195b5de2bf8cca7e34e60`（build-80 输入布局 + 长按语音）
+- 前一提交：`581b06fe01c080689a22e9b249e01c91e6bfe5ec`（build-79 孤儿 tool_calls 修复，已实机确认）
+- 提交说明：`fix(chat,voice): auto-size composer and repair voice pipeline`
 - 工作树：源码与交接文档已推送；未合并 `main`
 - 基线：`fix/ask-display-parity` / `e2541518854fdd3a82b2ae19d0c2855f96a3417e`（build-75）
 
@@ -170,6 +170,46 @@ SHA-256：
 2. 检查 `[history-repair] synthesized=…` 是否只在首次请求出现（旧历史修复后不再重复）；`[tool-json]` 是否仅在异常回执时出现且不含正文。
 3. 回归普通工具和截图/媒体结果；记录设备/iOS、安装包 SHA、日志与新 `.ips`。
 4. 如需单独解决素材包结构，提供 ZIP 或有限路径清单；不放宽 `assetRootIsComplete:` 的要求。
+
+## build-80：输入气泡布局重做 + 长按语音链路修复（2026-12-09）
+
+通信/图片已正常后，用户反馈两个问题：①大量文字时输入气泡高度滞后（首行被裁、第三行才撑开），BubbleSize 调小后相机/发送挤占文字（一行仅 5 字）；②长按桌宠进入全屏黑界面+麦克风图标但无录音动作，原版 1.2.1 是输入框内录音转写。用户授权本轮不再遵守"一次只改一个变量"。
+
+### 输入布局（`PDChatController.m`）
+- 输入气泡宽度与回复气泡缩放解耦：`inputW = MIN(viewW−20u, MAX(maxBubbleW, viewW*0.78))`，`BubbleSize` 再小也保留可读宽度。
+- `layoutComposer:` 测量宽度改为真实可用宽度：扣掉发送区 60u、相机 26u、文本左右内边距 16u；测量属性带与 `PDComposerTextView.layoutSubviews` 相同的段落行高（`font.lineHeight*unit`）。
+- 高度改为 `composerH = MAX(34u, maxH + 20u)`（3u 上下边 + 6u 文本内边距 ×2 = 18u，再留 2u），修复首行被裁；超过 6 行才滚动。
+- 文本区 `lineFragmentPadding=0`，与测量一致；相机按钮改为左缘 4u、与发送按钮同底对齐（26u 宽）。
+- `textViewDidChange:` 不再只 `setNeedsLayout`，直接 `layoutBubbles` + `scrollRangeToVisible`，第二行即同步长高。
+
+### 长按语音（`PDPetView.m` / `PDOverlayController.m` / `PDPreferences.m` / `prefs-src/Root.plist`）
+- 长按默认动作由 `menu` 改为 `voice`（设置面板 validValues 本就有 voice，default 同步改 voice）；`PDPreferences` 允许值补 voice。
+- 长按 Began 开始录音，Ended/Cancelled 发 `voiceEnd` 命令 → `PDChatController endVoiceInput` 调 `finish`，松手即转写。
+- 语音默认开启；关闭开关改为 `/var/mobile/Media/petdfy-voice-off`。
+
+### 语音服务链（`PDVoiceServiceConnection.m` / `PDCloudVoiceInput.m`）——六个实锤 bug
+1. helper 路径多拼一层 `petdfy-voice-helper`；实际是可执行文件 `<jbroot>/Library/Application Support/PetDFY/petdfy-voice`。改为 jbroot + `/var/jb` + `/` 三候选、要求 executable。
+2. spawn 把 socket 接到 fd 3、stdin 接 `/dev/null`；按原版注释改为 fd 0/1 + stderr `/dev/null`，argv 只传 path。
+3. 请求帧用主机序且漏类型字节；改为 `[BE32=1+JSON长度][0x01][JSON]`（与 `sendPCM` 的帧格式一致）。
+4. **读回事件被 `writeFrame:` 又写回 helper**，从未 `parseEvents`；改为 append 到 `input` 并解析，ready/partial/final 才可能到达。
+5. AudioQueue 回调只新建 buffer 入队、从不转发 PCM；改为预分配 3×0xC80 buffer，回调把 PCM 交给 `consumePCM` 后复用原 buffer。
+6. partial 只更新预览，final 未回填；completionHandler 增加 `finishDictationText:`。
+
+### 诊断
+`[voice] start lang=… recordPermission=…`、`helper=…`、`helper 已拉起 pid=…`、`posix_spawn 失败 rc/errno`、`capture start status`、`收到首批 PCM len`、`[voice] end`。仍不含音频内容。
+
+### 构建
+- 提交 `2a03876`（`fix(chat,voice): auto-size composer and repair voice pipeline`），本地三项静态门禁 + `git diff --check` 通过。
+- CI：run `48272269450` / build `80`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48272269450>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e 验证、artifact 上传成功；Release step skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-layout-voice/PetDFY-deb-0.1.9-merge2+build.80/com.ojbkclub.petdfy_0.1.9-merge2+build.80_iphoneos-arm64e.deb`
+- SHA-256：`e3cb9cfbbc288bb8c4d13dc03b70077feb1e53442e92c1a84665b4cee1b65689`
+- 本地只读核验：`0.1.9-merge2+build.80` / `iphoneos-arm64e`；dylib arm64e UUID `a4f28d63-f474-376b-9387-9038f421dab8`；包含 `[voice] helper=`、`capture start status`、`recordPermission`、`[history-repair]`、`tool call interrupted` 标记。
+- 同批 `full.80` 是原版二进制加 hooks，不含本轮源码修复，不用于验证。
+
+### 实机验收点
+1. 输入 1→2→3 行：气泡逐行即时长高，首行不被裁；BubbleSize 0.6 时仍保持整行可读，相机/发送不压字。
+2. 长按桌宠：进入输入框录音（占位「正在开启语音输入…」），松手后 partial/final 回填输入框；不再出现"全屏黑+麦克风但无动作"。
+3. 若录音失败，看 `[voice]` 日志：`recordPermission` 是否 Granted、helper 是否拉起、`capture start status`、是否有首批 PCM、helper 是否返回 error/ready。springboard 若麦克风权限未授予，需要 TCC 侧处理（不在本轮范围）。
 
 ## 新会话接手顺序
 
