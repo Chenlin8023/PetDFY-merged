@@ -1102,6 +1102,12 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
 
     [self.composer resignFirstResponder];
+    /* showComposer 把 becomeFirstResponder 异步排到主队列；同步 resign 会先执行、
+     * 随后键盘又被拉起来 → 长按语音看起来像进入打字模式。这里再排一次 resign，
+     * 保证在 showComposer 的 become 之后执行。 */
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[self composer] resignFirstResponder];
+    });
 
     NSRange sel = [self.composer selectedRange];
     NSString *text = [self.composer text] ?: @"";
