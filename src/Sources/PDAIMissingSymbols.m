@@ -376,6 +376,7 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
                 /* 截图等工具结果：tool 消息只能放文本，图片统一收集，稍后作为
                  * 一条用户图片消息附加，模型才真正“看得到”截图。 */
                 [toolImages addObjectsFromArray:images];
+                message[@"content"] = [content isKindOfClass:[NSString class]] ? content : @"";
             } else if (hasImages && [role isEqualToString:@"user"]) {
                 NSString *body = [content isKindOfClass:[NSString class]] ? content : @"";
                 NSArray *parts = PDAIImageContentParts(body, images);

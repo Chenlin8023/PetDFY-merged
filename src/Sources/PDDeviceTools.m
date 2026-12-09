@@ -107,7 +107,7 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
 //     prepareHandler 可能已经改变了授权状态。
 - (void)execute:(NSString *)name
       arguments:(NSDictionary *)arguments
-     completion:(void (^)(NSDictionary *))completion {
+     completion:(void (^)(BOOL, NSDictionary *))completion {
     if (!completion) {
         return;
     }

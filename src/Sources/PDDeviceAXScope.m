@@ -206,7 +206,9 @@ static void (^ const kPDDeviceAXMarkRestoreBlock)(BOOL) = ^(BOOL pending) {
 
     BOOL onMain = [NSThread isMainThread];
     if (!write || !read || onMain) {
-        if (error) *error = (NSError *)kPDDeviceAXErrorUnavailable;
+        if (error) *error = [NSError errorWithDomain:@"PetDFY.DeviceAXScope"
+                                               code:1
+                                           userInfo:@{NSLocalizedDescriptionKey: kPDDeviceAXErrorUnavailable}];
         return nil;
     }
 
@@ -258,7 +260,9 @@ static void (^ const kPDDeviceAXMarkRestoreBlock)(BOOL) = ^(BOOL pending) {
 
     if (waitResult != 0 || ![scope ready] || [scope closed]) {
         [scope finish];
-        if (error) *error = (NSError *)kPDDeviceAXErrorNotReady;
+        if (error) *error = [NSError errorWithDomain:@"PetDFY.DeviceAXScope"
+                                               code:2
+                                           userInfo:@{NSLocalizedDescriptionKey: kPDDeviceAXErrorNotReady}];
         return nil;
     }
     return scope;
@@ -304,8 +308,8 @@ static void (^ const kPDDeviceAXMarkRestoreBlock)(BOOL) = ^(BOOL pending) {
 //    · double 常量：0xc5000+0xd48 = 1e9；0xc6020 = 1.2
 //    · 全局 weak 槽 0x124038；主队列槽 0xf8000+0xba0 = GOT 0xf8ba0，
 //      chained fixup bind 序号 371 → 导入表 __dispatch_main_q（即 dispatch_get_main_queue()）
-//    · 失败路径把 cfstring 直接写进 *error（x22 非空时 str x8,[x22]），
-//      即 error 实际收到的是 NSString 而非 NSError —— 原二进制如此，忠实保留 (id) 强转。
+//    · 失败路径原本把 cfstring 写进 *error；源码调用方按 NSError 读取，
+//      修复版改为真实 NSError，并保留原文到 localizedDescription。
 //    · acquire 的参数寄存器：x2=read x3=write x4=mark x5=error d0=warmup d1=duration
 //      （0x6faec fmov d9,d0 / 0x6fae8 fmov d8,d1）；捕获布局
 //      block+0x20 self +0x28 sem +0x30 read +0x38 mark +0x40 write

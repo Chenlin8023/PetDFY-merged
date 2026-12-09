@@ -8,6 +8,7 @@
 #import "PDSpeechSettingsController.h"
 
 #import "PDSpeechStyleController.h"
+#import "PDLabeledSliderCell.h"
 
 extern NSString *PDLocalizedString(NSString *key);
 extern NSString *PDDoubaoSpeechStatus(void);                       // imp 0x2355c
@@ -44,9 +45,9 @@ extern void PDAIWritePreferences(NSDictionary *values);            // imp 0x1343
                                                set:@selector(setVoiceMaxDuration:specifier:)
                                                get:@selector(voiceMaxDuration:)
                                             detail:nil
-                                              cell:@"PSSliderCell"
+                                              cell:PSSliderCellType
                                               edit:nil];
-        [duration setProperty:@"PDLabeledSliderCell" forKey:@"cellClass"];
+        [duration setProperty:[PDLabeledSliderCell class] forKey:@"cellClass"];
         [duration setProperty:@(120) forKey:@"default"];
         [duration setProperty:@YES forKey:@"showValue"];
         [duration setProperty:@YES forKey:@"pdIntegerValue"];

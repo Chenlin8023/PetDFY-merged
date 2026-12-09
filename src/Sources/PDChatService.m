@@ -602,6 +602,7 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
 
     if ([name isEqualToString:@"describe_screen"]) {
         if (self.deviceToolHandler) self.deviceToolHandler(name, arguments, done);
+        else if (self.toolHandler) self.toolHandler(name, arguments, done);
         else done(nil, [NSError errorWithDomain:@"PDChatService" code:-1
                                        userInfo:@{NSLocalizedDescriptionKey: @"读屏不可用"}]);
     } else if (self.toolHandler) {
