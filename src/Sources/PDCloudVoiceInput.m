@@ -235,6 +235,12 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         _drainingCapture = NO;
         _captureStarted  = NO;
         _recognizedText  = @"";
+        /* 计时器必须从现在起算：_lastAudioAt 初值 0 会让第一次 tick
+         * 直接判定「12 秒无音频」→ 立刻 complete/cancel（diag(9) err=89）。 */
+        double startedAt = PDVoiceNow();
+        _recordedAt = startedAt;
+        _lastAudioAt = startedAt;
+        _lastSpeechAt = startedAt;
 
         _service = [[PDVoiceServiceConnection alloc] initWithQueue:_workQueue];
 
@@ -374,6 +380,9 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         return;
     }
     _queueRef = queue;
+    _lastAudioAt = PDVoiceNow();
+    _lastSpeechAt = _lastAudioAt;
+    if (_recordedAt <= 0) _recordedAt = _lastAudioAt;
 
     /* 预分配 3 个输入缓冲并入队（原版 0x239e0 段的做法），
      * 回调再按需复用；旧实现每次回调 new 一个 buffer，既不录也漏。 */
