@@ -1,7 +1,7 @@
 # PetDFY（大肥鱼）增强开发交接文档
 
 > 面向新会话的完整交接：接手逆向、重做设置面板与布局、借鉴 dsh-go 融合前必读。
-> 当前轮次接头记录：[`SESSION-HANDOFF.md`](SESSION-HANDOFF.md)（2026-12-09；build-91 beginCapture 主队列+调用点探针，CI 通过、待实机）。新会话先读该文件，再按本文历史背景接手。
+> 当前轮次接头记录：[`SESSION-HANDOFF.md`](SESSION-HANDOFF.md)（2026-12-09；build-92 音频回调/dispatch_data 生命周期加固，CI 通过、待实机）。新会话先读该文件，再按本文历史背景接手。
 > 最后更新：2026-12-09。产出策略：**full 包（原版二进制 + 附加 hook）为唯一实机产物**，fullmod/源码线均为工具链保留。
 
 ---

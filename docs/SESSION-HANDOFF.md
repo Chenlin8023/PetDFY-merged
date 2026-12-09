@@ -433,6 +433,36 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 3. 出现 `[voice-cap] newInput status=0` → 说明 AudioQueue 创建通过，继续看 `alloc/start/PCM`。
 4. 若连 `callBegin` 都没有 → 崩溃在格式/队列准备段，回传最后一行即可。
 
+## build-92：音频回调/生命周期加固（2026-12-09）
+
+### 实机证据（diag(15)，build-91）
+- 主队列修复生效：build-91 长按后一路到
+  `[voice-cap] newInput status=0` → `alloc[0] status=0` → `start status=0`，随后约 6 秒 SpringBoard 重启。
+- **没有** `[voice] 收到首批 PCM`，也没有 `alloc[1..2]` 日志（与 alloc 同前缀被限流）。
+- 另有一次 1 秒内松手的尝试：`finishOnQueue` 因 `_captureStarted == NO` 走 code=7(UnexpectedFinal)，输入框弹「语音输入失败」——应按正常取消处理。
+- 结论：`AudioQueueNewInput` 必须在主队列调用（已确认）；剩下的是 `AudioQueueStart` 之后的首个回调/生命周期。
+
+### 修复（提交 `918cd8f`）
+- AudioQueue 回调改为**强捕获 self**（原版块 +0x20=self），去掉回调线程上的 `objc_loadWeakRetained`。
+- 回调入口新增 `[voice-cap] cb bytes=…`；`_captureStarted=YES` 后新增 `[voice-cap] started active=…`。
+- 删除 beginCapture 末尾未保存/未取消的本地 watchdog dispatch source（cleanup 只认 `_timer`）。
+- **dispatch_data 生命周期**：`dispatch_data_create` 不复制字节、二进制的析构块是空块；`startCommand` 与 `writeFrame:` 之前传入局部 `NSMutableData`，PCM/命令一旦真正写出就可能读到已释放内存。现在复制一份不可变 NSData 并在析构块里持有它，直到 dispatch_data 释放。
+- 未开始采集就松手：`finishOnQueue` 改为 `completeOnQueue:nil`（安静取消，不再弹失败提示）。
+
+### 构建
+- CI：run `48297662452` / build `92`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48297662452>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b92/com.ojbkclub.petdfy_0.1.9-merge2+build.92_iphoneos-arm64e.deb`
+- SHA-256：`3bf471c225f46caa64b92197165f3e81638ea68deff49cbf1b1214905d075b00`
+- dylib arm64e UUID：`88b4ab5e-0e50-3556-8627-6e6165e43142`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.92_iphoneos-arm64e.deb`，SHA-256 `44b8cde5bea7e671ecfd3613ac1e29a96649218b073f31f8f29c02c4dc9b95a7`（不含本轮源码修复）。
+
+### 实机验收点
+1. 依次看 `[voice-cap] started active=1` 与 `[voice-cap] cb bytes=3200`（回调入口）。
+2. 出现 `[voice] 收到首批 PCM` → 录音真正开始，接下来看 helper 的 partial/final。
+3. 若 `started` 之后、`cb` 之前重启 → 音频 HAL/系统层问题，下一步不走 AudioQueue（评估 AVAudioEngine/独立录音 helper）。
+4. 若 `cb` 出现但 PCM 日志没有 → 崩在回调体（NSData/consumePCM），按最后一行继续收窄。
+5. 短按（1 秒内松手）应安静结束，不再弹「语音输入失败」。
+
 ## 新会话接手顺序
 
 ```text
