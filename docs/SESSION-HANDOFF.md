@@ -21,9 +21,9 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`02cdc86d70e3e5ec8d9b3703a6e7ff2d6b9db0bc`（build-84 语音计时器 + helper 诊断 + 录音 HUD）
-- 前一提交：`23367bde4a9d147e10d3eda4dde19e54e7fc17ee`（build-81 语音崩溃修复 + 偏好实时刷新）
-- 提交说明：`fix(voice): initialize audio watchdog timestamps`
+- 当前提交：`7a9e5de347be9b3619a2d1f8286cf17436adf2cf`（build-87 语音 fd/键盘/协议诊断）
+- 前一提交：`02cdc86d70e3e5ec8d9b3703a6e7ff2d6b9db0bc`（build-84 语音计时器 + helper 诊断 + 录音 HUD）
+- 提交说明：`fix(chat): remove stray turnStateHandler call`
 - 工作树：源码与交接文档已推送；未合并 `main`
 - 基线：`fix/ask-display-parity` / `e2541518854fdd3a82b2ae19d0c2855f96a3417e`（build-75）
 
@@ -279,6 +279,31 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 1. 长按/点语音后应看到顶部“🎙 正在聆听… 松手结束”；松手变“✍️ 正在转写…”。
 2. 若仍无转写：回传 `petdfy-diag.txt` 的 `[voice-*]` 行 **以及 `/var/mobile/Media/petdfy-voice.err`**（helper 自己的 stderr），可直接判断是 fd、协议、网络还是签名/权限。
 3. 气泡比例/字号的半秒延迟已接受（不阻塞）。
+
+## build-85：语音 fd/键盘/协议诊断（2026-12-09）
+
+### 实机证据（diag(10) + SpringBoard-2026-12-09-182553.ips）
+- 第一次长按：`[voice-spawn] pid=24340` 成功，但同一秒 `[voice-read] done err=89 (Operation canceled)`、`[voice-child] exit ... status=15`（SIGTERM）→ 说明客户端在启动后立刻 `cancel`（`PDVoiceServiceConnection.cancel` 会 `kill(pid, SIGTERM)`），不是 helper 自己退出。
+- 第二次长按：`[voice-spawn] fail rc=9 errno=2`（posix_spawn EBADF）→ 随后 SpringBoard `SIGBUS 0x105`，栈 `objc_msgSend ← PetDFY+0x74338 ← +0x73700 ← +0x83ed4`（spawn 失败分支内的 setter，0x83ed4 是 `startWithLanguage` 块调用 `startWithModel` 的返回点）。
+- 根因：build-84 为兼容把 socket 额外 dup 到 fd 3；当 `sockets[0]` 恰好是 3 时，后续 `addclose(sockets[0])` 会把 dup 目标关掉 → 第二次 spawn EBADF。**原版只用 fd 0/1**。
+- UI：`showComposer` 的 `becomeFirstResponder` 是异步排主队列；`startVoiceInput` 里的同步 `resignFirstResponder` 先执行，随后键盘又被拉起 → 长按看起来像“进入打字模式”。
+
+### 修复
+- `PDVoiceServiceConnection.m`：删除 fd 3 dup，严格按原版 fd 0/1 + stderr 落盘 + close 两端；`fail:` 记录 `[voice-fail] code= input= head=<前16字节hex>`；收到事件首次出现时记录 `[voice-event] type=…`（用于判断协议是否被 helper 的 stdout 日志污染）。
+- `PDChatController.m`：`startVoiceInput` 在 `showComposer` 后再 `dispatch_async` 一次 `resignFirstResponder`（排在 showComposer 的 become 之后），录音期间保持键盘收起；结束时补一次 `layoutBubbles` 让输入框可见。
+
+### 构建
+- 提交 `4c9a2c6`（`fix(voice): match original fds and log helper frames`）+ `ef37f8e`（`fix(voice): keep keyboard hidden during dictation`）+ `7a9e5de`（删掉误加的 `turnStateHandler` 调用）。
+- 中间失败：build-85（run `48281933374`）编译失败 `turnStateHandler` property not found；build-86（run `48281742539`）因发现键盘异步问题主动取消；最终 build-87。
+- CI：run `48282420305` / build `87`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48282420305>；编译、selector parity（TOTAL missing 0）、arm64e、artifact 上传成功；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-voice-fd/PetDFY-deb-0.1.9-merge2+build.87/com.ojbkclub.petdfy_0.1.9-merge2+build.87_iphoneos-arm64e.deb`
+- SHA-256：`8108f4565139752cfec2d1aa25695320a1deb819fa1f58b4797d099977154aa7`
+- 本地只读核验：`0.1.9-merge2+build.87` / `iphoneos-arm64e`；dylib arm64e UUID `93ebda3a-7545-3cd3-9057-9a1ec4dd3670`；`[voice-fail]`、`[voice-event]`、`[voice-spawn]`、`[voice-child]`、`petdfy-voice.err`、`正在聆听/正在转写`（UTF-16）均在包内。
+- 同批 `full.87` 不含本轮源码修复，不用于验证。
+
+### 实机验收点
+1. 长按只应看到顶部 HUD「🎙 正在聆听… 松手结束」，不应弹键盘；输入框应可见。
+2. 若仍失败：回传 `[voice-*]` 行与 `/var/mobile/Media/petdfy-voice.err`。`[voice-fail] head=` 给出 helper 首个包的十六进制；`[voice-event] type=` 若出现则说明协议已被解析。
 
 ## 新会话接手顺序
 
