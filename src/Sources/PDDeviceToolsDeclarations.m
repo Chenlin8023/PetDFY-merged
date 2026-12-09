@@ -173,92 +173,59 @@ NSString *PDDeviceToolPrompt(NSArray<NSString *> *enabledTools) {
 
 #pragma mark - 结果封装
 
-/// 1916 指令。把工具返回值（可能是字典、数组或裸值）转成 MCP 结果字典：
-///   { jsonrpc, id, result:{ content:[...], structuredContent, isError } }
-/// content 里 text 项装 JSON 文本，image 项（data + mimeType）单独成项，
-/// 并把 structuredContent 里重复的 screenshot 键删掉，只留 screenshot_attached 标记。
+/// 1916 指令。将 MCP 信封转为工具回执；图片只通过 _screenshot 私有键交接，
+/// 不在 content 文本或 structuredContent 中重复保存 base64。
 NSDictionary *PDDeviceToolResult(id result) {
-    if (![result isKindOfClass:[NSDictionary class]]) {
-        return nil;
-    }
+    if (![result isKindOfClass:[NSDictionary class]]) return nil;
     NSDictionary *envelope = result;
-
-    // 已经是错误信封：直接返回其 message
     id error = envelope[@"error"];
     if ([error isKindOfClass:[NSDictionary class]]) {
-        return @{ @"error": error[@"message"] ?: @"error" };
+        return @{ @"error": error[@"message"] ?: @"error", @"isError": @YES };
     }
-
-    NSMutableDictionary *structured = nil;
-    id rawStructured = envelope[@"result"][@"structuredContent"];
-    if ([rawStructured isKindOfClass:[NSDictionary class]]) {
-        structured = [rawStructured mutableCopy];
+    id rawResult = envelope[@"result"];
+    if (![rawResult isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *body = rawResult;
+    NSMutableDictionary *structured = [body[@"structuredContent"] isKindOfClass:[NSDictionary class]]
+        ? [body[@"structuredContent"] mutableCopy] : nil;
+    BOOL hadStructuredShot = structured[@"screenshot"] != nil;
+    id rawShot = body[@"_screenshot"] ?: structured[@"screenshot"];
+    NSDictionary *shot = nil;
+    if ([rawShot isKindOfClass:[NSDictionary class]]) {
+        shot = rawShot;
+    } else if ([rawShot isKindOfClass:[NSString class]] || [rawShot isKindOfClass:[NSData class]]) {
+        shot = @{ @"data": rawShot,
+                  @"mimeType": structured[@"screenshot_mime"] ?: @"image/jpeg" };
     }
+    id data = shot[@"data"];
+    NSString *base64 = [data isKindOfClass:[NSData class]]
+        ? [data base64EncodedStringWithOptions:0]
+        : ([data isKindOfClass:[NSString class]] ? data : nil);
+    [structured removeObjectForKey:@"screenshot"];
+    if (base64.length) structured[@"screenshot_attached"] = @YES;
 
     NSMutableArray *content = [NSMutableArray array];
-
-    // 截图：取出 data 单独作为 image 项，并从 structuredContent 移除
-    NSDictionary *shot = nil;
-    if ([structured[@"screenshot"] isKindOfClass:[NSDictionary class]]) {
-        shot = structured[@"screenshot"];
-    } else if ([structured[@"screenshot"] isKindOfClass:[NSString class]]) {
-        shot = @{ @"data" : structured[@"screenshot"],
-                  @"mimeType" : structured[@"screenshot_mime"] ?: @"image/jpeg",
-                  @"width" : structured[@"screenshot_width"] ?: @(0),
-                  @"height" : structured[@"screenshot_height"] ?: @(0) };
-    }
-    if (shot) {
-        [content addObject:@{
-            @"type"     : @"image",
-            @"data"     : shot[@"data"] ?: @"",
-            @"mimeType" : shot[@"mimeType"] ?: @"image/jpeg",
-            @"_meta"    : @{ @"width" : shot[@"width"] ?: @(0),
-                             @"height" : shot[@"height"] ?: @(0) },
-        }];
-        [structured removeObjectForKey:@"screenshot"];
-        structured[@"screenshot_attached"] = @(1);
-    }
-
-    // 文本项
-    for (id item in envelope[@"result"][@"content"]) {
-        if (![item isKindOfClass:[NSDictionary class]]) {
-            continue;
-        }
-        if (![item[@"type"] isEqual:@"text"]) {
-            continue;
-        }
-        NSString *text = item[@"text"];
-        if (text.length) {
-            [content addObject:@{ @"type" : @"text", @"text" : text }];
+    // structuredContent 的原始 JSON 文本可能包含整张截图，必须重新生成。
+    if (!hadStructuredShot) {
+        id rawContent = body[@"content"];
+        for (id item in ([rawContent isKindOfClass:[NSArray class]] ? rawContent : @[])) {
+            if (![item isKindOfClass:[NSDictionary class]] || ![item[@"type"] isEqual:@"text"]) continue;
+            NSString *text = item[@"text"];
+            if ([text isKindOfClass:[NSString class]] && text.length) {
+                [content addObject:@{ @"type": @"text", @"text": text }];
+            }
         }
     }
-
-    if (structured) {
-        NSString *json = nil;
-        NSData *data = [NSJSONSerialization dataWithJSONObject:structured options:0 error:NULL];
-        if (data) {
-            json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        }
-        if (json.length) {
-            [content addObject:@{ @"type" : @"text", @"text" : json }];
-        }
+    if (structured && [NSJSONSerialization isValidJSONObject:structured]) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:structured options:0 error:NULL];
+        NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+        if (text.length) [content addObject:@{ @"type": @"text", @"text": text }];
     }
-
-    NSMutableDictionary *out = [NSMutableDictionary dictionary];
-    out[@"content"] = content;
-    if (structured) {
-        out[@"structuredContent"] = structured;
+    NSMutableDictionary *out = [NSMutableDictionary dictionaryWithObject:content forKey:@"content"];
+    if (structured) out[@"structuredContent"] = structured;
+    if (body[@"isError"]) out[@"isError"] = body[@"isError"];
+    if (base64.length) {
+        NSString *mime = [shot[@"mimeType"] isKindOfClass:[NSString class]] ? shot[@"mimeType"] : @"image/jpeg";
+        out[@"_screenshot"] = @{ @"data": base64, @"mimeType": mime };
     }
-    id isError = envelope[@"result"][@"isError"];
-    if (isError) {
-        out[@"isError"] = isError;
-    }
-    id screenshot = envelope[@"result"][@"_screenshot"];
-    if ([screenshot isKindOfClass:[NSDictionary class]] &&
-        [screenshot[@"data"] isKindOfClass:[NSString class]] &&
-        [screenshot[@"data"] length] > 0) {
-        out[@"_screenshot"] = [screenshot copy];
-    }
-
     return out;
 }

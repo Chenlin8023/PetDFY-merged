@@ -32,7 +32,7 @@ static const double kPDVoiceNoiseFloorMax   = 0.08;
 static const double kPDVoiceNoiseFloorDecay = 0.96;
 static const double kPDVoiceNoiseFloorRise  = 0.04;
 static const double kPDVoiceNoiseGateFactor = 3.0;
-static const double kPDVoiceSampleScale     = 0.5;
+static const double kPDVoiceSampleScale     = 1.0 / 32768.0;
 
 /* tick 判定门限（0x24124 8.0 / 0x24150 3.0 / 0x241c8 120.0） */
 static const double kPDVoiceStopTimeout    = 8.0;
