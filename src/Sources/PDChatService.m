@@ -637,7 +637,15 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
             NSString *b64 = shot[@"data"];
             if ([b64 isKindOfClass:[NSString class]] && b64.length) {
                 NSData *img = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
-                if (img.length) rec[@"images"] = @[img];
+                if (img.length) {
+                    rec[@"images"] = @[img];
+                    PDDiagLog(@"[device-tool] screenshot handoff bytes=%lu", (unsigned long)img.length);
+                } else {
+                    PDDiagLog(@"[device-tool] screenshot handoff decode=failed");
+                }
+            } else {
+                PDDiagLog(@"[device-tool] screenshot handoff dataType=%@",
+                          b64 ? NSStringFromClass([b64 class]) : @"nil");
             }
             NSMutableDictionary *mcpCopy = [(NSDictionary *)mcpResult mutableCopy];
             [mcpCopy removeObjectForKey:@"_screenshot"];

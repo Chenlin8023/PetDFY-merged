@@ -34,52 +34,50 @@ extern void PDAIWritePreferences(NSDictionary *values);            // imp 0x1343
             }
         }
 
-        /*
-         * 【长期改造】语音持续录音开关
-         *   开（默认）：录音不因「3 秒静音」或「120 秒上限」自动结束，点宠物才停
-         *   关：回到原版行为（静音自动结束）
-         * 键：com.susudear.petdfyprefs 的 AIVoiceContinuous
-         * 由 PetDFY.dylib 的 PDCloudVoiceInput -tick 读取；
-         * 不再依赖 VoiceEnhance.dylib 那种额外 hook。
-         */
-        PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"连续录音"];
-        [group setProperty:@"开启后，录音不会因静音或时长自动结束；点桌宠即可停止并发送。"
+        PSSpecifier *group = [PSSpecifier groupSpecifierWithName:@"录音时长"];
+        [group setProperty:@"录音中再次点击麦克风可结束；静音 3 秒会自动收尾，最长录音时间为 10–120 秒。"
                     forKey:@"footerText"];
 
-        PSSpecifier *toggle =
-            [PSSpecifier preferenceSpecifierNamed:@"语音持续录音"
+        PSSpecifier *duration =
+            [PSSpecifier preferenceSpecifierNamed:@"最长录音时间（秒）"
                                             target:self
-                                               set:@selector(setVoiceContinuous:specifier:)
-                                               get:@selector(voiceContinuous:)
+                                               set:@selector(setVoiceMaxDuration:specifier:)
+                                               get:@selector(voiceMaxDuration:)
                                             detail:nil
-                                              cell:PSSwitchCellType
+                                              cell:@"PSSliderCell"
                                               edit:nil];
-        [toggle setProperty:@"AIVoiceContinuous" forKey:@"key"];
-        [toggle setProperty:@"com.susudear.petdfyprefs" forKey:@"defaults"];
-        [toggle setProperty:@"com.susudear.petdfyprefs" forKey:@"PostNotification"];
+        [duration setProperty:@"PDLabeledSliderCell" forKey:@"cellClass"];
+        [duration setProperty:@(120) forKey:@"default"];
+        [duration setProperty:@YES forKey:@"showValue"];
+        [duration setProperty:@YES forKey:@"pdIntegerValue"];
+        [duration setProperty:@NO forKey:@"isSegmented"];
+        [duration setProperty:@"AIVoiceMaxDuration" forKey:@"key"];
+        [duration setProperty:@"com.susudear.petdfyprefs" forKey:@"defaults"];
+        [duration setProperty:@"com.susudear.petdfyprefs/saved" forKey:@"PostNotification"];
+        [duration setProperty:@(10) forKey:@"min"];
+        [duration setProperty:@(120) forKey:@"max"];
 
         [list addObject:group];
-        [list addObject:toggle];
+        [list addObject:duration];
         _specifiers = list;
     }
     return _specifiers;
 }
 
-#pragma mark - 连续录音开关
-
-- (id)voiceContinuous:(PSSpecifier *)specifier {
-    id value = [specifier propertyForKey:@"value"];
-    if (value != nil) return value;
-    // 缺省 YES（与 PetDFY.dylib 的 PDVoiceContinuousMode 一致）
-    CFPreferencesAppSynchronize(CFSTR("com.susudear.petdfyprefs"));
-    Boolean ok = false;
-    Boolean v = CFPreferencesGetAppBooleanValue(CFSTR("AIVoiceContinuous"),
-                                                 CFSTR("com.susudear.petdfyprefs"), &ok);
-    return @(ok ? (v ? YES : NO) : YES);
+- (id)voiceMaxDuration:(PSSpecifier *)specifier {
+    (void)specifier;
+    CFStringRef domain = CFSTR("com.susudear.petdfyprefs");
+    CFPreferencesAppSynchronize(domain);
+    Boolean exists = false;
+    CFIndex value = CFPreferencesGetAppIntegerValue(CFSTR("AIVoiceMaxDuration"), domain, &exists);
+    if (!exists) value = 120;
+    return @(MIN((NSInteger)120, MAX((NSInteger)10, (NSInteger)value)));
 }
 
-- (void)setVoiceContinuous:(id)value specifier:(PSSpecifier *)specifier {
-    [self setPreferenceValue:value specifier:specifier];
+- (void)setVoiceMaxDuration:(id)value specifier:(PSSpecifier *)specifier {
+    NSInteger seconds = [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : 120;
+    seconds = MIN((NSInteger)120, MAX((NSInteger)10, seconds));
+    [self setPreferenceValue:@(seconds) specifier:specifier];
 }
 
 // imp 0x0080e0  types v16@0:8

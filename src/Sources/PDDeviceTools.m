@@ -20,6 +20,8 @@
 
 #import "PDDeviceTools.h"
 #import "PDDeviceToolsDeclarations.h"
+#import "PDDeviceNativeExecutor.h"
+#import "PDDiag.h"
 #import <Foundation/Foundation.h>
 
 #pragma mark - 常量
@@ -71,6 +73,10 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
     if (!self) return nil;
     _queue = dispatch_queue_create("petdfy.deviceTools", DISPATCH_QUEUE_SERIAL);
     _tools = [NSMutableDictionary new];
+    _executor = [PDDeviceNativeExecutor new];
+    // The reconstructed execute path requires this readiness marker. The original
+    // handler is checked but never invoked by execute:arguments:completion:.
+    _prepareHandler = ^{};
     [self setGeneration:[self generation] + 1];
     return self;
 }
@@ -108,19 +114,19 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
 
     NSString *permissionError = PDDeviceToolPermissionError(name, arguments);
     if (permissionError) {
-        completion(PDDeviceToolsEnvelope(permissionError));
+        completion(NO, PDDeviceToolsEnvelope(permissionError));
         return;
     }
 
     if (!PDIsDeviceTool(name) ||
         ![arguments isKindOfClass:[NSDictionary class]] ||
         !self.prepareHandler) {
-        completion(PDDeviceToolsRejectedResult(self.inFlight));
+        completion(NO, PDDeviceToolsRejectedResult(self.inFlight));
         return;
     }
 
     if (self.inFlight) {
-        completion(PDDeviceToolsRejectedResult(YES));
+        completion(NO, PDDeviceToolsRejectedResult(YES));
         return;
     }
 
@@ -130,13 +136,14 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self.generation != generation) {
             self.inFlight = NO;
-            completion(PDDeviceToolsPausedResult());
+            completion(NO, PDDeviceToolsPausedResult());
             return;
         }
 
         dispatch_async(self.queue, ^{
             @autoreleasepool {
-                NSDictionary *result = nil;
+                __block NSDictionary *result = nil;
+                __block BOOL ok = NO;
 
                 NSString *queuePermissionError = PDDeviceToolPermissionError(name, arguments);
                 if (queuePermissionError) {
@@ -144,10 +151,19 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
                 } else if (self.generation != generation) {
                     result = PDDeviceToolsInterruptedResult();
                 } else {
-                    // Observed（0x6f318）：执行结果直接交给 PDDeviceToolResult，
-                    // 由它返回完整信封（receipt / failed / images），此处不再二次包装。
-                    result = PDDeviceToolResult([self.executor execute:name
-                                                              arguments:arguments]);
+                    @try {
+                        id rawResult = self.executor ? [self.executor execute:name arguments:arguments] : nil;
+                        result = PDDeviceToolResult(rawResult);
+                        ok = result != nil;
+                        if (!result) {
+                            result = PDDeviceToolsEnvelope(@"设备工具未返回有效结果。");
+                        }
+                    } @catch (NSException *exception) {
+                        PDDiagLog(@"[device-tool] exception tool=%@ name=%@",
+                                  [name isKindOfClass:[NSString class]] ? name : @"unknown",
+                                  exception.name ?: @"unknown");
+                        result = PDDeviceToolsEnvelope(@"设备工具执行异常。");
+                    }
                 }
 
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -155,9 +171,9 @@ static NSDictionary *PDDeviceToolsEnvelope(NSString *receipt) {
 
                     NSString *finishError = PDDeviceToolPermissionError(name, arguments);
                     if (finishError) {
-                        completion(PDDeviceToolsEnvelope(finishError));
+                        completion(NO, PDDeviceToolsEnvelope(finishError));
                     } else {
-                        completion(result);
+                        completion(ok, result);
                     }
                 });
             }

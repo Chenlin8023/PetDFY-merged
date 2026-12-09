@@ -253,6 +253,12 @@ NSDictionary *PDDeviceToolResult(id result) {
     if (isError) {
         out[@"isError"] = isError;
     }
+    id screenshot = envelope[@"result"][@"_screenshot"];
+    if ([screenshot isKindOfClass:[NSDictionary class]] &&
+        [screenshot[@"data"] isKindOfClass:[NSString class]] &&
+        [screenshot[@"data"] length] > 0) {
+        out[@"_screenshot"] = [screenshot copy];
+    }
 
     return out;
 }

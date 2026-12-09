@@ -38,6 +38,7 @@ static BOOL gPDMotionSwapping = NO;
 #import "WNMotion.h"
 #import "PDPreferences.h"
 #import "PDBoot.h"
+#import "PDDiag.h"
 #import <UIKit/UIKit.h>
 
 @interface PDAIPetRuntime ()
@@ -515,7 +516,15 @@ static BOOL PDBoolArgument(id value) {
     if (_deviceTools) {
         // PDDeviceTools 的回调是 (BOOL, NSDictionary *)，本类的 completion 是 (id, NSError *)
         [_deviceTools execute:tool arguments:args completion:^(BOOL ok, NSDictionary *result) {
-            if (completion) completion(ok ? result : nil, ok ? nil : nil);
+            PDDiagLog(@"[device-tool] complete tool=%@ ok=%d resultType=%@",
+                      tool, (int)ok, result ? NSStringFromClass([result class]) : @"nil");
+            if (completion && result) {
+                completion(result, nil);
+            } else if (completion) {
+                completion(nil, [NSError errorWithDomain:@"PDAIPetRuntime"
+                                                    code:-7
+                                                userInfo:@{NSLocalizedDescriptionKey: @"设备工具未返回结果。"}]);
+            }
         }];
         return;
     }
