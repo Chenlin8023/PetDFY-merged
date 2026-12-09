@@ -21,7 +21,7 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`7a9e5de347be9b3619a2d1f8286cf17436adf2cf`（build-87 语音 fd/键盘/协议诊断）
+- 当前源码提交：`a70b74b6c7408599a04e45e0dc25e9a0660450ca`（build-102 设备工具/截图回执与录音上限，CI 与验包通过，待实机；详见末尾 build-102 节）
 - 前一提交：`02cdc86d70e3e5ec8d9b3703a6e7ff2d6b9db0bc`（build-84 语音计时器 + helper 诊断 + 录音 HUD）
 - 提交说明：`fix(chat): remove stray turnStateHandler call`
 - 工作树：源码与交接文档已推送；未合并 `main`
@@ -595,6 +595,29 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 2. 双击开输入框：输入框贴在键盘上沿，桌宠抬到键盘上方；收键盘后两者回原位。
 3. 设备操控截图：宠物截图后能描述画面内容，工具回执不再出现 `NSCFConstantString`/截屏失败。
 4. 连续多次语音仍稳定（build-97 的逐字越界修复）。
+
+## build-102：设备工具接线与录音上限（2026-12-09，CI 与产物核验通过、待实机）
+
+### 实机反馈与证据
+- 用户确认 build-98 输入框修复成功、多次语音稳定；设备操控所有开关开启后仍出现 `NSCFConstantString`，截图未识别。素材包延后到设备工具验证后。
+- diag(20) 15:54:31–32 HTTP 200 后有 screenshot 调用与 `[tool-json] normalized ... issueType=__NSCFConstantString`；该行仅是 JSON 安全化诊断，不能证明 UI/模型回复的来源。15:55:26–27 又进入工具轮次；日志只到 15:55:55，没有正文级最终回执证据。
+
+### 修改
+- `814aa04`：初始化 `PDDeviceTools.executor` 与准备标记；统一 completion 为 `(BOOL, NSDictionary *)` 并保留失败字典；MCP `_screenshot` 保留到 `recordTool`；增加工具完成/截图解码字节数诊断。
+- `d926e00`：修正实现中遗漏的 completion 声明与动态滑条的 cell 类型；`describe_screen` 在专用 handler 缺失时回退到已注册的 toolHandler；`PDDeviceAXScope` 不再把 NSString 强转 NSError；带图片 tool 消息保留文本回执，避免下一轮孤儿修复替换它。
+- 录音点击开始/再次点击结束沿用 build-98；运行时移除 continuous 短路，旧 `AIVoiceContinuous=YES` 无效。设置页以 `AIVoiceMaxDuration` 整数滑条代替连续录音开关，10–120 秒、默认 120 秒；每轮开始读取并夹限，在 `_workQueue` 启动 100ms timer，清理时取消；静音 3 秒与收尾超时检查恢复执行。
+
+### 构建与待办
+- 本地 `check_contracts.py`、`check_layers.py`、`check_structure.py`、`git diff --check` 均通过。
+- build-99 / run `48350128785` 失败：completion 实现仍是单参数、滑条 cell 误传 NSString。Preferences 步骤虽显示成功，日志中有编译错误并使用回退包，不能算源码设置包通过；上述问题已在下一提交补正。
+- build-100 / run `48352807441` Apple/Xcode CI 全部通过，HEAD `d926e003e7d66af304bf75db13cd778c936bcb66`：<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48352807441>。未交付：复核另发现 describe_screen 图片重复写入文本及 PCM RMS 未归一化。
+- `a70b74b6c7408599a04e45e0dc25e9a0660450ca`：独立 screenshot 和 describe_screen 的 structuredContent.screenshot 均归一化到 `_screenshot`；从结构化与原 JSON 文本中移除重复图片数据；PCM int16 按 `1/32768` 归一化后计算 RMS，使新启用的 3 秒静音判断使用正确量纲。
+- build-101 / run `48354659509` 停在 Install ldid，源码尚未编译，已取消。相同提交重试 build-102 / run `48357979903`：<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48357979903>，全部检查通过，Release skipped。
+- 设置面板日志确认 `built: build/prefs/PetDFYPrefs (522112 bytes)`，layout 使用源码产物；selector parity `TOTAL missing: 0`。本地核验源码包 `com.ojbkclub.petdfy` / `0.1.9-merge2+build.102` / `iphoneos-arm64e`，主体及设置包执行位均 0755、subtype 均 `0x80000002`；CFString isa 主体 auth=2466/plain=0、设置包 auth=692/plain=0。
+- 当前源码测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`；原始包与日志在 `current/build-102/`，build-98 原始包已移到 `archive/build-98/`。
+- 源码包 SHA-256：`7723ee909e962bfb944974400d8271dce46c77f04082d3815c370fd408f6d297`；主体 UUID `9d97ae97-f472-369e-aa5b-fd7d70ed64b7`；设置包 UUID `93d3789e-f79b-328b-822c-69eb6e6a1375`。运行时计时/截图标记与设置页新滑条标记均存在。
+- 同批 full 包 SHA-256：`8eb3832e532ba7dd6afad19b032d39b9aeba3b4a41bd935d44d020ade84e2a54`，不含本轮源码修复，不用于本次验证。
+- 实机待验：截图描述、屏幕信息/读屏、一个受控设备动作；工具调用均有可读回执。录音测试短时滑条上限、再次点击结束、静音收尾、多轮稳定。素材导入器未改；不合并 main、不建 Release/tag、不更新源站。
 
 ## 新会话接手顺序
 
