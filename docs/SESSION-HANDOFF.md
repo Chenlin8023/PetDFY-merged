@@ -477,7 +477,7 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 
 ### 构建
 - CI：run `48299190486` / build `93`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48299190486>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
-- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b93/com.ojbkclub.petdfy_0.1.9-merge2+build.93_iphoneos-arm64e.deb`
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`（原名 `com.ojbkclub.petdfy_0.1.9-merge2+build.93_iphoneos-arm64e.deb`；产物已统一收进 `_scratch/PetDFY/`，旧 build 在 `archive/`，索引见该目录 README）
 - SHA-256：`18d71994a28b51aa529826708da5a0a60f05303c94f82cf51089fae58d8fb121`
 - dylib arm64e UUID：`41cc2cf0-e794-39ea-896d-796066eb521c`
 - 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.93_iphoneos-arm64e.deb`，SHA-256 `571fdb733b449f68ea9826734f10f538029e15c4bc95e59d4fe37a153a627114`（不含本轮源码修复）。
@@ -487,6 +487,10 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 2. 若又进安全模式：用 Filza 取 **`/var/mobile/Media/petdfy-voice-crash.txt`**，里面有信号编号和崩溃线程的返回地址；配合 `[voice-q]` 最后一行即可定位到具体库/线程。
 3. 若 `cb bytes` 出现：说明音频回调已跑，下一轮看 `[voice] 收到首批 PCM` 与 helper 的 partial。
 4. 短按应保持安静结束。
+
+> **产物目录已统一（2026-12-09）**：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/`。
+> `current/` = 最新待验证包（`PetDFY-source-latest.deb`），`archive/` = build 88–92 与 legacy（76–87），
+> `README.md` 内有每版 SHA/run/说明。旧的 `_scratch/petdfy-b8x/` 路径已不存在，别按旧路径找。
 
 ## 新会话接手顺序
 
