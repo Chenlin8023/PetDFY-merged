@@ -377,6 +377,37 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 2. 保持长按时输入框逐步出现 partial 文字；松手后 `[voice] complete ... transcriptLen>0` 并把 final 留在输入框。
 3. 若 helper 仍在网络/身份阶段失败：`[voice] event error ... code=... helper=<说明>` 与 `[voice-stderr]` 会直接给出原因（例如 voice-identity / wetype 连接）；把这两行回传即可继续。
 
+## build-90：采集初始化对齐原版 + 分段探针（2026-12-09）
+
+### 实机证据（diag(13)，build-89）
+- 11:27 的两次尝试仍是 `error code=101`（旧包）；11:29:27 与 11:29:55 的两次出现 `[voice-event] type=ready` → **build-89 的帧协议修复生效，helper 已连上**。
+- ready 之后**没有任何** `[voice] capture start` / AudioQueue 日志；约 7 秒后 SpringBoard 以新 pid 重启（bootstrap），连续两次后进入安全模式。
+- 结论：`error 101` 已消失，进程死在 `beginCapture` 的 AVAudioSession/AudioQueue 初始化段（不是主线程 UI，也不是 helper）。
+
+### 原版对照（PetDFY.arm64e.dylib `beginCapture` @0x23798）
+- 先保存 category/mode/options 到 +0x78/+0x80/+0x88，并在 0x23834 置 +0x44 `_sessionChanged=1`；
+- `setCategory` 的 options 是立即数 **0xd**（MixWithOthers|AllowBluetooth|DefaultToSpeaker），`setActive` 传 **w2=1**（NotifyOthersOnDeactivation）；
+- `AudioQueueNewInputWithDispatchQueue` 的回调队列用 **+0x10 的独立 `_captureQueue`**，不是事件/IO 队列；
+- 3×0xC80 缓冲入队 → `AudioQueueStart` → 置 +0x43 `_captureStarted=1`。
+
+### 修复（提交 `adf35cb`）
+- `PDCloudVoiceInput init`：`_workQueue = PDVoiceWorkQueue()`；新建 `_captureQueue`（USER_INTERACTIVE 串行队列）。
+- `beginCapture`：options `0x0D`、`setActive:withOptions:1`、保存旧会话并置 `_sessionChanged`；AudioQueue 回调改到 `_captureQueue`，`consumePCM` 直接调用（避免回调与 `beginCapture` 同队列自锁）；`_audioQueue = queue`（旧代码只写未使用的 `_queueRef`，`stopCapture`/dealloc 根本停不掉队列，重复长按会累积音频资源）。
+- 新增分段探针：`[voice-cap] enter / session ok / category err= / active err= / newInput status= / alloc[i] status= / start status= / exception`。
+- `PDDiag.h`：前缀限流字典加 `@synchronized`（main 每秒写、voice 队列也写，NSMutableDictionary 并发读改写是潜在 SIGSEGV）。
+
+### 构建
+- CI：run `48293040983` / build `90`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48293040983>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b90/com.ojbkclub.petdfy_0.1.9-merge2+build.90_iphoneos-arm64e.deb`
+- SHA-256：`1d4bed5b78ba7aebdab8639434843df999e6b3bb3f6d2c538c344e0426fd09f1`
+- dylib arm64e UUID：`4eb356b9-98b8-3e8b-bbd0-08b765b557e0`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.90_iphoneos-arm64e.deb`，SHA-256 `a3dfb8853ce712eb55359170d613614f584c86fce074a5c584004e73c3562587`（不含本轮源码修复）。
+
+### 实机验收点
+1. 正常路径应依次出现：`[voice-cap] enter` → `session ok` → `category err=nil` → `active err=nil` → `newInput status=0` → `alloc[0..2] status=0` → `start status=0` → `[voice] 收到首批 PCM`。
+2. 若仍重启：**最后一条 `[voice-cap]` 行就是断点**（例如停在 `newInput` 说明崩溃在 AudioQueue 创建，停在 `active` 说明在 AVAudioSession 激活）。把该行与下一次 bootstrap 的时间一起回传即可。
+3. 如果 `start status=0` 后仍无 PCM：看 `[voice] 收到首批 PCM` 是否出现，以及 `[voice-stderr]` 的 helper 侧输出。
+
 ## 新会话接手顺序
 
 ```text
