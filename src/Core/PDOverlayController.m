@@ -771,6 +771,10 @@ static BOOL PDInstallCombinedArchive(void) {
 - (void)reloadEditableAppearance {
     [_preferences reload];          // 设置 App 改过的值（含新的服装/主题）同步进来
     [[PDHairTint shared] reload];
+    /* 气泡比例 / 字号 / 气泡速度也在同一个偏好域：设置页改动后
+     * 必须同步给 chat 与 ai，否则要重启桌面才生效。 */
+    if (self.chatController) [self.chatController reloadPreferences];
+    [self.ai reloadPreferences];
     _loadedAppearance = nil;          // 让 applyAppearance 的签名判等失效
     [self applyAppearance];
     [self layoutPet];

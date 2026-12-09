@@ -707,6 +707,10 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
 
     PDPreferences *prefs = [PDPreferences shared];
+    /* 设置面板写入的是偏好域，overlay 自己 new 了一个 PDPreferences 实例；
+     * chat 侧读的是 shared 单例——不 reload 就永远是启动时那份旧值，
+     * 表现为「气泡比例/字号改了不生效，要重启桌面」。 */
+    [prefs reload];
     /* ChatFontSize 是**倍数**（布局里是 (s*14.5) * fontSize），缺省写成 15.0
      * 就等于字号放大 15 倍：气泡被撑成一块大方块（实机就是那个"黑色正方形"），
      * 输入框算出来的高度溢出后又被 MIN/MAX 夹成 0 —— 于是"对话框弹不出来"。
@@ -739,7 +743,10 @@ static inline double PDClampD(double v, double lo, double hi) {
     (void)[self shownLength];
     (void)[[self answer] length];
     [self scheduleDismiss];
-    if ([self isViewLoaded]) [[self view] setNeedsLayout];
+    if ([self isViewLoaded]) {
+        [[self view] setNeedsLayout];
+        if (![self closed]) [self layoutBubbles];
+    }
 
     // [Chenlin8023] 相册选图按钮跟随"接受图片"开关
     [[self photoButton] setHidden:![PDAIPreference(@"AIAcceptImages", @YES) boolValue]];

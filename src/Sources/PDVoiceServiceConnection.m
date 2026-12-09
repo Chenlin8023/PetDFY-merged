@@ -24,6 +24,7 @@
 
 #import "PDVoiceServiceConnection.h"
 #import "PDDiag.h"
+#import "PDJailbreak.h"
 #import <dlfcn.h>
 #include <arpa/inet.h>
 extern char **environ;
@@ -41,8 +42,7 @@ extern char **environ;
 #import <fcntl.h>
 #import <errno.h>
 
-// 越狱路径拼接（工程内已有同名 C++ 导出：_Z6jbrootP8NSString jbroot(NSString*)）
-extern NSString *jbroot(NSString *path);
+// 越狱路径统一走 PDJailbreak.h（rootful / /var/jb / .jbroot-* / rootfs）。
 
 static NSString *const PDVoiceErrorDomain = @"PetDFY.VoiceService";
 
@@ -217,11 +217,14 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
 
     /* helper 是 layout 里的可执行文件本身
      * （/Library/Application Support/PetDFY/petdfy-voice），不是目录下的
-     * petdfy-voice-helper；旧还原路径多拼了一层，导致 spawn 永远失败。 */
+     * petdfy-voice-helper；旧还原路径多拼了一层，导致 spawn 永远失败。
+     * 不走 C 符号 _jbroot：它的实际 ABI 与 NSString* 声明不一致，
+     * ARC 对返回值 claimAutoreleasedReturnValue 时会 SIGBUS 0x105
+     * （SpringBoard-2026-12-09-174615.ips，queue=petdfy.cloudvoice）。 */
     NSMutableArray *candidates = [NSMutableArray array];
-    NSString *jbCandidate = jbroot(@"/Library/Application Support/PetDFY/petdfy-voice");
-    if ([jbCandidate isKindOfClass:[NSString class]] && jbCandidate.length) {
-        [candidates addObject:jbCandidate];
+    NSString *resolved = PDJailbreakExisting(@"/Library/Application Support/PetDFY/petdfy-voice");
+    if ([resolved isKindOfClass:[NSString class]] && resolved.length) {
+        [candidates addObject:resolved];
     }
     [candidates addObject:@"/var/jb/Library/Application Support/PetDFY/petdfy-voice"];
     [candidates addObject:@"/Library/Application Support/PetDFY/petdfy-voice"];
@@ -241,7 +244,6 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     NSString *assetOperation = [payload isKindOfClass:[NSDictionary class]]
         ? (payload[@"assetOperation"] ?: payload[@"operation"]) : nil;
     (void)assetOperation;
-    (void)dlsym((void *)-2, "_Z6jbrootP8NSString");
 
     NSDictionary *frame = @{ @"command": @(command),
                              @"payload": [payload isKindOfClass:[NSDictionary class]] ? payload : @{} };
