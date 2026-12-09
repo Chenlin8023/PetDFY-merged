@@ -1185,7 +1185,6 @@ static inline double PDClampD(double v, double lo, double hi) {
         });
     }];
 
-    if (self.turnStateHandler) self.turnStateHandler(YES, nil);
     [[self view] setNeedsLayout];
     if (![self closed]) [self layoutBubbles];
 }
