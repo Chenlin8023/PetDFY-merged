@@ -1179,7 +1179,9 @@ static inline double PDClampD(double v, double lo, double hi) {
         });
     }];
 
+    if (self.turnStateHandler) self.turnStateHandler(YES, nil);
     [[self view] setNeedsLayout];
+    if (![self closed]) [self layoutBubbles];
 }
 
 /// 长按松手：结束本轮录音，等待云端 final 转写回填输入框。

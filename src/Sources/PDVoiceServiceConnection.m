@@ -282,20 +282,15 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     dispatch_io_write(channel, 0, dispatch_data_create(framed.bytes, framed.length, ioQueue, ^{}), ioQueue,
                       ^(BOOL done, dispatch_data_t data, int err) { });
 
-    // 拉起 helper：socket 同时接到 fd 0/1 与 fd 3（不同版本 helper 读的 fd 可能不同）；
-    // stderr 落盘便于诊断 helper 退出原因；工作目录切到 helper 所在目录，
-    // 避免它按相对路径找资源失败。
+    // 拉起 helper：socket 接到 fd 0/1（原版行为），stderr 落盘便于诊断。
     NSString *voiceErrPath = @"/var/mobile/Media/petdfy-voice.err";
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 0);
     posix_spawn_file_actions_adddup2(&actions, sockets[1], 1);
-    posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
     posix_spawn_file_actions_addopen(&actions, 2,
         [voiceErrPath fileSystemRepresentation],
         O_WRONLY | O_CREAT | O_APPEND, 0644);
-    /* 注：posix_spawn_file_actions_addchdir_np 在 iOS SDK 里 unavailable，
-     * 不能切工作目录；helper 用 argv[0] 绝对路径定位自身资源即可。 */
     posix_spawn_file_actions_addclose(&actions, sockets[0]);
     posix_spawn_file_actions_addclose(&actions, sockets[1]);
     posix_spawnattr_t attrs;
@@ -419,6 +414,15 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
         if (![type isKindOfClass:[NSString class]]) {
             continue;
         }
+        {
+            static NSMutableSet *seenTypes;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ seenTypes = [NSMutableSet set]; });
+            if (![seenTypes containsObject:type]) {
+                [seenTypes addObject:type];
+                PDDiagLog(@"[voice-event] type=%@", type);
+            }
+        }
 
         if ([type isEqualToString:@"ready"]) {
             self.ready = YES;
@@ -533,6 +537,12 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
 
 // 0x267fc–0x26878：先 cancel，再把 error 交给事件回调，最后把 error 原样返回
 - (NSError *)fail:(NSError *)error {
+    NSMutableString *head = [NSMutableString string];
+    NSUInteger n = MIN([self input].length, (NSUInteger)16);
+    const unsigned char *bytes = (const unsigned char *)[self input].bytes;
+    for (NSUInteger i = 0; i < n; i++) [head appendFormat:@"%02x", bytes[i]];
+    PDDiagLog(@"[voice-fail] code=%ld input=%lu head=%@",
+              (long)error.code, (unsigned long)[self input].length, head);
     if (self.stopped) {
         return error;
     }
