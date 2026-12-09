@@ -634,6 +634,16 @@
 
 /// 185 条指令。长按。
 - (void)longPress:(UILongPressGestureRecognizer *)g {
+    NSString *action = _longPressAction ?: @"menu";
+    /* 长按语音=按住说话：Began 开始录音，松手（Ended/Cancelled）结束并转写。
+     * 其他长按动作（menu/chat/none）保持原有的单次触发语义。 */
+    if (g.state == UIGestureRecognizerStateEnded ||
+        g.state == UIGestureRecognizerStateCancelled) {
+        if ([action isEqualToString:@"voice"] && _gestureActionHandler) {
+            _gestureActionHandler(@"voiceEnd", [g locationInView:self]);
+        }
+        return;
+    }
     if (g.state != UIGestureRecognizerStateBegan) return;
     if (!self.interactionEnabled) return;
 
@@ -646,7 +656,6 @@
           hitConfirmed:YES];
     }
 
-    NSString *action = _longPressAction ?: @"menu";
     if (![action isEqualToString:@"none"]) {
         if (_gestureActionHandler) _gestureActionHandler(action, p);
     }

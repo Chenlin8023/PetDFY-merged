@@ -159,6 +159,7 @@
 - (void)keyboardHidden:(id)arg1;
 - (void)showComposer;
 - (void)startVoiceInput;
+- (void)endVoiceInput;
 - (void)updateDictationText:(id)arg1;
 - (void)scheduleDictationReveal;
 - (void)stopDictationRevealTimer;

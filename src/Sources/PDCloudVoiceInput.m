@@ -8,6 +8,7 @@
 //
 
 #import "PDCloudVoiceInput.h"
+#import "PDDiag.h"
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
@@ -190,7 +191,11 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
 
     self.startError = nil;
 
-    if ([AVAudioSession sharedInstance].recordPermission != AVAudioSessionRecordPermissionGranted) {
+    AVAudioSessionRecordPermission permission =
+        [AVAudioSession sharedInstance].recordPermission;
+    PDDiagLog(@"[voice] start lang=%@ recordPermission=%ld",
+              language ?: @"?", (long)permission);
+    if (permission != AVAudioSessionRecordPermissionGranted) {
         self.startError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
                                               code:PDVoiceErrorPermission
                                           userInfo:nil];
@@ -352,18 +357,48 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                                                           ^(AudioQueueRef q, AudioQueueBufferRef buffer,
                                                             const AudioTimeStamp *ts, UInt32 packets,
                                                             const AudioStreamPacketDescription *desc) {
-        (void)weakSelf;
-        AudioQueueAllocateBuffer(q, buffer->mAudioDataByteSize, &buffer);
+        PDCloudVoiceInput *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf->_running) return;
+        /* 旧实现只分配新 buffer 再入队、从不把录音数据交给 consumePCM，
+         * 于是 helper 收不到 PCM、转写永远空白。这里改成转发后再复用原 buffer。 */
+        if (buffer && buffer->mAudioData && buffer->mAudioDataByteSize > 0) {
+            NSData *pcm = [NSData dataWithBytes:buffer->mAudioData
+                                         length:buffer->mAudioDataByteSize];
+            dispatch_async(strongSelf->_workQueue ?: dispatch_get_main_queue(), ^{
+                [strongSelf consumePCM:pcm];
+            });
+        }
         AudioQueueEnqueueBuffer(q, buffer, 0, NULL);
     });
     if (status != noErr) {
+        PDDiagLog(@"[voice] AudioQueueNewInput 失败 status=%d", (int)status);
         [self setStartError:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
                                                 code:(NSInteger)status
                                             userInfo:@{NSLocalizedDescriptionKey: @"AudioQueue 创建失败"}]];
         return;
     }
     _queueRef = queue;
-    AudioQueueStart(queue, NULL);
+
+    /* 预分配 3 个输入缓冲并入队（原版 0x239e0 段的做法），
+     * 回调再按需复用；旧实现每次回调 new 一个 buffer，既不录也漏。 */
+    for (int i = 0; i < kPDVoiceBufferCount; i++) {
+        AudioQueueBufferRef buf = NULL;
+        OSStatus bs = AudioQueueAllocateBuffer(queue, kPDVoiceBufferBytes, &buf);
+        if (bs != noErr) {
+            PDDiagLog(@"[voice] AudioQueueAllocateBuffer[%d] 失败 status=%d", i, (int)bs);
+            break;
+        }
+        AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
+    }
+    OSStatus startStatus = AudioQueueStart(queue, NULL);
+    PDDiagLog(@"[voice] capture start status=%d", (int)startStatus);
+    if (startStatus != noErr) {
+        [self setStartError:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
+                                                code:(NSInteger)startStatus
+                                            userInfo:@{NSLocalizedDescriptionKey: @"录音启动失败"}]];
+        return;
+    }
+    _captureStarted = YES;
 
     // 定时看门狗
     dispatch_source_t watchdog = dispatch_source_create(&_dispatch_source_type_timer, 0, 0,
@@ -392,6 +427,12 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     NSUInteger length = pcm.length;
     if (length == 0) {
         return;
+    }
+
+    static BOOL sLoggedFirstPCM;
+    if (!sLoggedFirstPCM) {
+        sLoggedFirstPCM = YES;
+        PDDiagLog(@"[voice] 收到首批 PCM len=%lu", (unsigned long)length);
     }
 
     _lastAudioAt = PDVoiceNow();

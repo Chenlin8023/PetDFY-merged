@@ -468,8 +468,12 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
             }
         }
     } else {
-        /* ---- 输入气泡 ---- */
-        CGFloat composerW = maxBubbleW - 46 * unit;
+        /* ---- 输入气泡 ----
+         * 输入宽度与「回复气泡缩放」解耦：BubbleSize 调小时回复气泡可以变窄，
+         * 但输入框必须保持可读宽度（否则一行只放得下四五个字，相机/发送也挤字）。
+         * 取 max(缩放宽度, 屏宽 78%)，上限仍是屏宽 − 20u。 */
+        CGFloat inputW = MIN(viewW - 20 * unit, MAX(maxBubbleW, viewW * 0.78));
+        CGFloat composerW = inputW - 46 * unit;
         double composerH = [self layoutComposer:composerW unit:unit];
 
         // 图片按钮一行排开，单边最大 42u，按剩余宽均分
@@ -494,13 +498,13 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
         }
 
         lastBottom = [self placeBubble:[self inputBubble]
-                                  size:CGSizeMake(maxBubbleW, 35 * unit + composerH + trayH)
+                                  size:CGSizeMake(inputW, 35 * unit + composerH + trayH)
                                 bottom:avail
                                 center:replyCenter];
 
         [[self inputFrame] setFrame:CGRectMake(16 * unit, 12.5 * unit + trayH,
                                                composerW, composerH)];
-        [[self closeButton] setFrame:CGRectMake(maxBubbleW - 30 * unit, 5 * unit,
+        [[self closeButton] setFrame:CGRectMake(inputW - 30 * unit, 5 * unit,
                                                 24 * unit, 24 * unit)];
     }
 
@@ -602,22 +606,39 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     [[[self sendButton] titleLabel] setFont:[UIFont systemFontOfSize:unit * 12.5]];
     [[[self closeButton] titleLabel] setFont:[UIFont systemFontOfSize:unit * 18.0]];
 
-    CGFloat textW = width - unit * 60.0;
+    /* 文本区宽度必须按「实际可用宽度」测量，而不是 width−60u：
+     * 相机按钮 26u + 文本内边距（左右各 8u）都要扣掉，否则测量宽度偏大 →
+     * 实际换行更早 → 算出的高度偏小 → 第一行被裁、要到第三行才撑开气泡。 */
+    BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
+    CGFloat photoW = accept ? unit * 26.0 : 0;
+    CGFloat textW = width - unit * 60.0;                  // 发送按钮占位（与原版一致）
+    CGFloat usableW = MAX(unit * 24.0, textW - photoW - unit * 16.0);
+
     CGFloat lineH = _composer.font.lineHeight;
+    CGFloat scaledLineH = lineH * unit;
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new];
+    ps.minimumLineHeight = scaledLineH;
+    ps.maximumLineHeight = scaledLineH;
     CGRect measured = [_composer.text
-        boundingRectWithSize:CGSizeMake(textW, CGFLOAT_MAX)
-                     options:3
-                  attributes:@{ NSFontAttributeName: _composer.font }
+        boundingRectWithSize:CGSizeMake(usableW, CGFLOAT_MAX)
+                     options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                  attributes:@{ NSFontAttributeName: _composer.font,
+                                NSParagraphStyleAttributeName: ps }
                       context:NULL];
-    CGFloat maxH = MIN(lineH * 6.0, MAX(lineH, ceil(measured.size.height)));
-    [_composer setMultiline:(maxH > lineH * 1.2)];
-    double composerH = MAX(unit * 34.0, maxH + unit * 14.0);
+    CGFloat maxH = MIN(scaledLineH * 6.0, MAX(scaledLineH, ceil(measured.size.height)));
+    [_composer setMultiline:(maxH > scaledLineH * 1.2)];
+    /* 3u 上下留边 + 文本内边距 6u×2 = 18u；再加 2u 余量，
+     * 保证任何一行都不会被 inputFrame 裁掉。 */
+    double composerH = MAX(unit * 34.0, maxH + unit * 20.0);
 
     [[self inputFrame] setBounds:CGRectMake(0, 0, width, composerH)];
     [[self inputFrame] layer].cornerRadius = unit * 11.0;
-    _composer.frame = CGRectMake(unit * 10.0, unit * 3.0,
-                                 MAX(0.0, textW), composerH - unit * 6.0);
-    [_composer setScrollEnabled:(measured.size.height > lineH * 6.0)];
+    _composer.textContainerInset = UIEdgeInsetsMake(unit * 6.0, unit * 8.0,
+                                                    unit * 6.0, unit * 8.0);
+    _composer.textContainer.lineFragmentPadding = 0;
+    _composer.frame = CGRectMake(unit * 10.0 + photoW, unit * 3.0,
+                                 MAX(0.0, textW - photoW), composerH - unit * 6.0);
+    [_composer setScrollEnabled:(measured.size.height > scaledLineH * 6.0)];
 
     [[self sendButton] setFrame:CGRectMake(width - unit * 47.0,
                                            composerH - unit * 31.0,
@@ -635,14 +656,11 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
                                              : @[@(unit * 2.0), @(unit * 2.0)])];
     [_composer setNeedsLayout];
 
-    /* [Chenlin8023] 相册按钮占位（原版无此钮）：从 composer 文本区左侧再扣 26u，
-     * 按钮贴 inputFrame 左缘；关闭"接受图片"时隐藏，其余布局完全照原版。 */
-    BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
-    CGFloat photoW = accept ? unit * 26.0 : 0;
+    /* [Chenlin8023] 相册按钮占位（原版无此钮）：贴 inputFrame 左缘，
+     * 与发送按钮同底对齐；关闭"接受图片"时隐藏。 */
     [_photoButton setHidden:(photoW <= 0)];
-    [_photoButton setFrame:CGRectMake(0, unit * 3.0, photoW, composerH - unit * 6.0)];
-    [_composer setFrame:CGRectMake(unit * 10.0 + photoW, unit * 3.0,
-                                   MAX(0.0, textW - photoW), composerH - unit * 6.0)];
+    [_photoButton setFrame:CGRectMake(unit * 4.0, composerH - unit * 30.0,
+                                      photoW, unit * 26.0)];
 
     return composerH;
 }
@@ -993,26 +1011,18 @@ static inline double PDClampD(double v, double lo, double hi) {
 - (void)startVoiceInput {
     if ([self closed]) return;
 
-    /* 语音输入默认关闭。
-     *
-     * 两次实机崩溃都在这条链上：
-     *   · 2026-11-29 19:54  SIGBUS @ objc_retain ← PDChatService ← applyDictationText:
-     *   · 2026-11-29 20:06  SIGBUS @ objc_msgSend ← -[UIWindow safeAreaInsets] ← 渲染回调
-     * 后者发生在「把覆盖窗口切成 key window」之后：UIKit 在下一帧取窗口安全区时
-     * 撞到已被置空/释放的窗口。两条都不是 @try 能兜住的（SIGBUS 是内存访问错误）。
-     *
-     * 语音还依赖云端 ASR 配置，逆向本身也远未到位（PDCloudVoiceInput 一带吻合度很低）。
-     * 所以先整体关闭，留一个不重编就能打开的开关：
-     *     建 /var/mobile/Media/petdfy-voice-on → 重启桌面
-     *     （打开后仍可能崩，属于已知未修复项）
+    /* 语音输入默认开启（与原版 1.2.1 一致：长按/语音按钮直接在输入框内录音转写）。
+     * 保留一个不重编就能关闭的开关（排查/兼容用）：
+     *     建 /var/mobile/Media/petdfy-voice-off → 重启桌面
      */
-    static BOOL sPDVoiceEnabled = NO;
+    static BOOL sPDVoiceEnabled = YES;
     static dispatch_once_t sPDVoiceOnce;
     dispatch_once(&sPDVoiceOnce, ^{
-        sPDVoiceEnabled = [[NSFileManager defaultManager]
-                           fileExistsAtPath:@"/var/mobile/Media/petdfy-voice-on"];
-        PDDiagLog(@"[voice] 语音输入=%@（开关文件 /var/mobile/Media/petdfy-voice-on）",
-                  sPDVoiceEnabled ? @"ON" : @"OFF(默认)");
+        BOOL disabled = [[NSFileManager defaultManager]
+                         fileExistsAtPath:@"/var/mobile/Media/petdfy-voice-off"];
+        sPDVoiceEnabled = !disabled;
+        PDDiagLog(@"[voice] 语音输入=%@（关闭开关 /var/mobile/Media/petdfy-voice-off）",
+                  sPDVoiceEnabled ? @"ON" : @"OFF");
     });
     if (!sPDVoiceEnabled) {
         return;
@@ -1086,7 +1096,14 @@ static inline double PDClampD(double v, double lo, double hi) {
         [dictation setCompletionHandler:^(NSString *transcript, NSError *error) {
             PDChatController *strong = weakSelf;
             if (!strong || [strong dictationRequest] != request) return;
-            if (error) [strong dictationFailed:error];
+            if (error) {
+                [strong dictationFailed:error];
+                return;
+            }
+            /* final 文本可能带标点/修正，补一次最终回填（partial 已实时显示）。 */
+            if ([transcript isKindOfClass:[NSString class]] && transcript.length) {
+                [strong finishDictationText:transcript];
+            }
         }];
         if (![dictation startWithLanguage:language] && dictation.startError) {
             [self dictationFailed:dictation.startError];
@@ -1103,6 +1120,18 @@ static inline double PDClampD(double v, double lo, double hi) {
     }];
 
     [[self view] setNeedsLayout];
+}
+
+/// 长按松手：结束本轮录音，等待云端 final 转写回填输入框。
+- (void)endVoiceInput {
+    PDCloudVoiceInput *dictation = (PDCloudVoiceInput *)[self dictation];
+    if (!dictation || ![dictation isActive]) {
+        PDDiagLog(@"[voice] end 忽略：未在录音");
+        return;
+    }
+    PDDiagLog(@"[voice] end：结束录音等待转写");
+    [self setDictationManualSend:NO];   // 结果只回填输入框，不自动发送
+    [dictation finish];
 }
 
 /// 235 条指令。听写结果回填。
@@ -1632,6 +1661,10 @@ static inline double PDClampD(double v, double lo, double hi) {
     if ([textView markedTextRange] != nil) {
         return;
     }
+    /* 立即重排，不再等下一次 viewDidLayoutSubviews：输入第二行时气泡要同步长高，
+     * 否则会先裁掉首行、等到第三行才撑开。 */
+    [self layoutBubbles];
+    [textView scrollRangeToVisible:[textView selectedRange]];
     [[self view] setNeedsLayout];
 }
 

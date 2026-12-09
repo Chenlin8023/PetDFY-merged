@@ -23,7 +23,9 @@
 //
 
 #import "PDVoiceServiceConnection.h"
+#import "PDDiag.h"
 #import <dlfcn.h>
+#include <arpa/inet.h>
 extern char **environ;
 
 #import <Foundation/Foundation.h>
@@ -213,14 +215,27 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
         return NO;
     }
 
-    NSString *voiceDir = jbroot(@"/Library/Application Support/PetDFY/petdfy-voice");
-    if (![voiceDir isKindOfClass:[NSString class]]) {
-        voiceDir = @"/Library/Application Support/PetDFY/petdfy-voice";
+    /* helper 是 layout 里的可执行文件本身
+     * （/Library/Application Support/PetDFY/petdfy-voice），不是目录下的
+     * petdfy-voice-helper；旧还原路径多拼了一层，导致 spawn 永远失败。 */
+    NSMutableArray *candidates = [NSMutableArray array];
+    NSString *jbCandidate = jbroot(@"/Library/Application Support/PetDFY/petdfy-voice");
+    if ([jbCandidate isKindOfClass:[NSString class]] && jbCandidate.length) {
+        [candidates addObject:jbCandidate];
     }
-    NSString *helper = [voiceDir stringByAppendingPathComponent:@"petdfy-voice-helper"];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:helper]) {
+    [candidates addObject:@"/var/jb/Library/Application Support/PetDFY/petdfy-voice"];
+    [candidates addObject:@"/Library/Application Support/PetDFY/petdfy-voice"];
+    NSString *helper = nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (id cand in candidates) {
+        if (![cand isKindOfClass:[NSString class]] || ![cand length]) continue;
+        if ([fm isExecutableFileAtPath:cand]) { helper = cand; break; }
+    }
+    if (!helper) {
+        PDDiagLog(@"[voice] helper 未找到（需可执行）：%@", candidates);
         return NO;
     }
+    PDDiagLog(@"[voice] helper=%@", helper);
 
     // assetOperation 由 payload 决定；jbroot 是 C++ helper（_Z6jbrootP8NSString）
     NSString *assetOperation = [payload isKindOfClass:[NSDictionary class]]
@@ -253,19 +268,25 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     dispatch_io_set_high_water(channel, 4096);
     [self setChannel:channel];
 
-    // 写请求帧（长度头 + JSON 体）
+    // 写请求帧：[BE32 = 1 + JSON 长度][0x01 命令类型][JSON]
+    // 读侧按大端解析、且第 5 字节必须是帧类型；旧实现用主机序又漏了类型字节。
     NSMutableData *framed = [NSMutableData data];
-    uint32_t header = (uint32_t)bodyLength;
-    [framed appendData:[NSData dataWithBytes:&header length:sizeof(header)]];
+    uint32_t frameLen = htonl((uint32_t)bodyLength + 1);
+    [framed appendBytes:&frameLen length:sizeof(frameLen)];
+    unsigned char frameType = PDVoiceFrameCommand;
+    [framed appendBytes:&frameType length:1];
     if (body) [framed appendData:body];
     dispatch_io_write(channel, 0, dispatch_data_create(framed.bytes, framed.length, ioQueue, ^{}), ioQueue,
                       ^(BOOL done, dispatch_data_t data, int err) { });
 
-    // 拉起 helper：把 socket 端 dup 到 fd 3
+    // 拉起 helper：socket 端接 fd 0/1（helper 从 stdin 读命令、stdout 回事件），
+    // stderr 丢弃；原实现的 fd 3 + /dev/null stdin 会让 helper 收不到任何帧。
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, sockets[1], 0);
+    posix_spawn_file_actions_adddup2(&actions, sockets[1], 1);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addclose(&actions, sockets[0]);
     posix_spawn_file_actions_addclose(&actions, sockets[1]);
     posix_spawnattr_t attrs;
     posix_spawnattr_init(&attrs);
@@ -276,16 +297,18 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     posix_spawnattr_setsigdefault(&attrs, &defaultSignals);
     posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
 
-    const char *argv[] = { [helper fileSystemRepresentation], "serve", NULL };
+    const char *argv[] = { [helper fileSystemRepresentation], NULL };
     pid_t child = 0;
     int rc = posix_spawn(&child, [helper fileSystemRepresentation], &actions, &attrs, argv, environ);
     posix_spawnattr_destroy(&attrs);
     posix_spawn_file_actions_destroy(&actions);
     close(sockets[1]);
     if (rc != 0) {
+        PDDiagLog(@"[voice] posix_spawn 失败 rc=%d errno=%d (%s)", rc, errno, strerror(errno));
         [self setChannel:nil];
         return NO;
     }
+    PDDiagLog(@"[voice] helper 已拉起 pid=%d", (int)child);
     [self setPid:child];
 
     // 监听子进程退出
@@ -300,12 +323,19 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     [self setProcessSource:procSource];
     (void)[self processSource];
 
-    // 读回帧
+    // 读回帧：helper → 客户端的事件（type 0）。旧实现把收到的字节又 writeFrame:
+    // 回写给 helper，等于永远不解析 ready/partial/final → 不采集、不转写。
     dispatch_io_read(channel, 0, SIZE_MAX, ioQueue, ^(BOOL done, dispatch_data_t data, int err) {
         if (data) {
             const void *bytes = NULL; size_t size = 0;
             dispatch_data_t mapped = dispatch_data_create_map(data, &bytes, &size);
-            if (mapped && size >= 4) [self writeFrame:[NSData dataWithBytes:bytes length:size]];
+            if (mapped && size > 0 && bytes) {
+                [[self input] appendBytes:bytes length:size];
+                [self parseEvents];
+            }
+        }
+        if (done && err != 0) {
+            PDDiagLog(@"[voice] read done err=%d", err);
         }
     });
 

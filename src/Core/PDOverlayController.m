@@ -1947,6 +1947,13 @@ static BOOL PDIsDeviceLocked(void) {
         [self showVoiceInput];
         return;
     }
+    if ([command isEqual:@"voiceEnd"]) {
+        /* 长按松手：结束本轮录音并转写回填输入框。 */
+        if ([self.chatController respondsToSelector:@selector(endVoiceInput)]) {
+            [self.chatController endVoiceInput];
+        }
+        return;
+    }
     if ([command isEqual:@"menu"]) {
         [self petHoverChanged:YES point:CGPointZero];
         return;

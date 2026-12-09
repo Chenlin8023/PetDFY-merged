@@ -146,7 +146,7 @@
 			<key>PostNotification</key>
 			<string>com.susudear.petdfyprefs/saved</string>
 			<key>default</key>
-			<string>menu</string>
+			<string>voice</string>
 		</dict>
 		<dict>
 			<key>label</key>

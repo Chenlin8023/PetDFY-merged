@@ -132,7 +132,7 @@ static NSString *PDResolveScheme(NSString *raw, NSString *fallback) {
                                layoutDefaultOutfit) copy];
     _roam = [PDReadString(@"Roam", @[@"free", @"fixed"], @"free") copy];
     _doubleTapAction = [PDReadString(@"DoubleTapAction", @[@"none", @"chat", @"menu"], @"none") copy];
-    _longPressAction = [PDReadString(@"LongPressAction", @[@"menu", @"chat", @"none"], @"menu") copy];
+    _longPressAction = [PDReadString(@"LongPressAction", @[@"menu", @"voice", @"chat", @"none"], @"voice") copy];
 
     NSArray *knownKeys = @[@"RoamMode", @"TouchEnabled", @"BubbleSpeed", @"AIHeartbeatMinutes"];
     for (NSString *key in knownKeys) {
