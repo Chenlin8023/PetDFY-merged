@@ -21,9 +21,9 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`3072b8ad1d53ddf9398d797c6eaef444b290d413`（工具回执 JSON 防护）
-- 前一提交：`5d6f16122a0ed4f1214031f805bb69e7be8679cd`（build-77 请求体 JSON 防护）
-- 提交说明：`fix(chat): guard tool receipt JSON encoding`
+- 当前提交：`581b06fe01c080689a22e9b249e01c91e6bfe5ec`（请求前 tool_calls 孤儿修复，build-79）
+- 前一提交：`3072b8ad1d53ddf9398d797c6eaef444b290d413`（build-78 工具回执 JSON 保护）
+- 提交说明：`fix(chat): repair orphaned tool_calls before request`
 - 工作树：源码与交接文档已推送；未合并 `main`
 - 基线：`fix/ask-display-parity` / `e2541518854fdd3a82b2ae19d0c2855f96a3417e`（build-75）
 
@@ -142,18 +142,32 @@ SHA-256：
 - 本地只读核验：包元数据 `com.ojbkclub.petdfy` / `iphoneos-arm64e`；PetDFY.dylib arm64e UUID `c102b545-f8bc-385f-9d4e-784035edd9cb`；包含 `[tool-json]` 和失败回执标记。CI selector parity `TOTAL missing: 0`。
 - 同批 `com.chenlin8023.petdfy.full_1.2.1-2+full.78_iphoneos-arm64e.deb` 是原版二进制加 hooks，不含本次源码保护，不用于验证。
 
+### build-78 实机回执与 build-79 修复（2026-12-09）
+
+- build-78 实机安装后不再崩溃，但发送提示词收到供应商 400：`An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. (insufficient tool messages following tool_calls message)`；diag(6) 08:59:47 `[net] status=400 bytes=315`，请求在构建阶段就被拒。
+- 根因：build-77 崩溃发生在 `recordTool` 落盘前，`conversation.json` 里留下「assistant 带 tool_calls、没有对应 tool 回执」的孤儿消息。这一历史数据问题在 build-78 让工具回执不再崩溃之后才暴露出来；与素材 ZIP 无关。
+- build-79（`581b06f`，`fix(chat): repair orphaned tool_calls before request`）只改 `src/Sources/PDAIMissingSymbols.m` 的 `PDAIMessagesFromHistory`：新增 `PDAIRepairToolCallMessages`，在请求副本上为每个缺失的 `tool_call_id` 合成 `{"error":"tool call interrupted"}` tool 回执、紧跟其 assistant 消息，丢弃无主 tool 回执，剥除无有效 ID 的 `tool_calls`；不改写磁盘历史、不丢调用声明，不改素材/存储格式/工具逻辑。
+- 诊断新增 `[history-repair] synthesized=N dropped=N stripped=N`，只记数量，不含消息内容。
+- 本地 `check_contracts.py`/`check_layers.py`/`check_structure.py`/`git diff --check` 全通过。
+- CI：run `48266730849` / build `79`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48266730849>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e 验证、artifact 上传均成功；Release step skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-history-repair/PetDFY-deb-0.1.9-merge2+build.79/com.ojbkclub.petdfy_0.1.9-merge2+build.79_iphoneos-arm64e.deb`
+- SHA-256：`6fddd49acf649ebadcf68096484a815d0bfad6cb7ae1498e0e0dfd334510327f`
+- 本地只读核验：包元数据 `com.ojbkclub.petdfy` / `iphoneos-arm64e` / `0.1.9-merge2+build.79`；PetDFY.dylib arm64e UUID `9544da79-6cd8-3280-bcc5-abc6678446b2`；包含 `[history-repair]` 与 `tool call interrupted` 标记。
+- 同批 `com.chenlin8023.petdfy.full_1.2.1-2+full.79_iphoneos-arm64e.deb` 是原版二进制加 hooks，不含本次源码修复，不用于验证。
+
 ### 实机验证与后续
 
-- build-78 尚未实机安装/验证；CI 成功只证明 Apple 工具链编译、打包和既有静态门禁通过。
-- 设备上先移除旧版，再安装上面的 build-78 **源码版**，重现触发同类工具调用的互动；预期异常回执被转成有效 tool error，SpringBoard 不因 JSON writer 异常退出。查看 `[tool-json]` 诊断，确认只出现工具名/类型/异常域码，不含正文或密钥。
-- 回归普通工具调用及截图/媒体交接。素材导入器在本轮未改；当前 IPS 的崩溃先于重启后的 `err=structure` 日志。要判断 ZIP 缺项，另提供 ZIP 或本机中央目录清单/有限相对路径样本。
+- build-79 尚未实机安装/验证；CI 成功只证明 Apple 工具链编译、打包和既有静态门禁通过。
+- 设备上先移除旧版，再安装上面的 build-79 **源码版**，发送同一条提示词：预期不再出现 400，`[history-repair]` 记录一次合成数，随后正常进入工具轮次。
+- 回归普通工具调用及截图/媒体交接；`[tool-json]` 应只在回执异常时出现，且不含正文或密钥。
+- 素材导入器未改；当前 IPS 的崩溃先于重启后的 `err=structure` 日志。要判断 ZIP 缺项，另提供 ZIP 或本机中央目录清单/有限相对路径样本。
 - 崩溃 IPS 中的 PetDFY UUID 与 build-77 匹配，但 `+0x8a248/+0x8a09c` 的函数级映射仍标未确认；若后续有与报告 UUID 配对的符号/反汇编证据，再补映射。新报告应保存镜像 UUID、调用栈和包 SHA。
 - 不合并 `main`、不创建正式 Release/tag、不更新源站。实机通过后由用户另行决定后续。
 
 ## 下一步
 
-1. 先在设备安装 build-78 源码版 deb，避免与旧同包注入叠加。
-2. 重现触发工具调用的文本交互，检查 SpringBoard 是否稳定及 `[tool-json]` 脱敏日志。
+1. 在设备安装 build-79 源码版 deb（先卸旧版），发送同一条提示词，确认 400 消失、能正常进入工具轮次。
+2. 检查 `[history-repair] synthesized=…` 是否只在首次请求出现（旧历史修复后不再重复）；`[tool-json]` 是否仅在异常回执时出现且不含正文。
 3. 回归普通工具和截图/媒体结果；记录设备/iOS、安装包 SHA、日志与新 `.ips`。
 4. 如需单独解决素材包结构，提供 ZIP 或有限路径清单；不放宽 `assetRootIsComplete:` 的要求。
 
@@ -164,7 +178,7 @@ SHA-256：
 2. 读取 docs/HANDOFF.md 和根目录 AGENTS.md
 3. cd D:/WorkBudy/iOS-Tweaks/PetDFY-merged
 4. git status --short --branch && git log -3 --oneline --decorate
-5. 先处理“下一步”，不要重复修改已完成的 IME、维护回调和请求 JSON 边界保护
+5. 先处理“下一步”，不要重复修改已完成的 IME、维护回调、请求/回执 JSON 保护和 tool_calls 历史修复
 ```
 
 CI 测试分支推送/dispatch 与下载 artifact 属于已授权操作；合并产品分支、正式 Release/tag、发包和源站更新仍需先确认。
