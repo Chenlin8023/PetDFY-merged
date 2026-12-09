@@ -232,6 +232,7 @@ static NSArray<NSNumber *> *PDVoiceTextBoundaries(NSString *text) {
 
             if (usable != 0) {
                 NSUInteger end = [[candidate objectAtIndexedSubscript:usable - 1] unsignedIntegerValue];
+                if (end > newText.length) end = newText.length;
                 correction = [newText substringToIndex:end];
             }
         }
@@ -271,13 +272,28 @@ static NSArray<NSNumber *> *PDVoiceTextBoundaries(NSString *text) {
     }
 
     if (_pendingCorrection != nil) {
-        _displayedText = _pendingCorrection;
+        NSString *correction = _pendingCorrection;
         _pendingCorrection = nil;
+        NSString *target = _targetText ?: @"";
+        /* ASR 修订后的文本可能比已显示文本短，必须先夹到目标长度，
+         * 否则 displayedText 会“超长”，下一拍取组合字符序列就越界
+         * （实机崩溃文件：NSInvalidArgumentException The index N is invalid，
+         *  __NSFireTimer → rangeOfComposedCharacterSequenceAtIndex:）。 */
+        if (correction.length > target.length) {
+            correction = [target substringToIndex:target.length];
+        }
+        _displayedText = correction;
     } else {
-        NSString *target = _targetText;
+        NSString *target = _targetText ?: @"";
         NSUInteger length = _displayedText.length;
-        NSRange range = [target rangeOfComposedCharacterSequenceAtIndex:length];
-        _displayedText = [target substringToIndex:range.location + range.length];
+        if (length >= target.length) {
+            _displayedText = target;
+        } else {
+            NSRange range = [target rangeOfComposedCharacterSequenceAtIndex:length];
+            NSUInteger end = range.location + range.length;
+            if (end > target.length) end = target.length;
+            _displayedText = [target substringToIndex:end];
+        }
     }
 
     _typingAnchor = time;

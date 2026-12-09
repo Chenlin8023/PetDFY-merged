@@ -187,6 +187,8 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     NSObject<OS_dispatch_queue> *_sharedWorkQueue;
     NSString *_mode;
     AudioQueueRef _queueRef;
+    /* 提前采集、等 helper ready 前先攒 PCM（按 3200B 分片补发）。 */
+    NSMutableData *_pendingPCM;
 }
 
 - (void)consumePCM:(NSData *)pcm;
@@ -352,10 +354,6 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             }
             if ([type isEqual:@"ready"]) {
                 if (!strongSelf->_captureStarted) {
-                    /* 原版 beginCapture 很可能是在主队列上做的（AVAudioSession/
-                     * AudioQueue 在 SpringBoard 里对线程敏感：后台队列调用时
-                     * AudioQueueNewInputWithDispatchQueue 会直接把进程带走）。
-                     * 这里显式排到主队列，失败点仍由 [voice-cap] 探针定位。 */
                     PDCloudVoiceInput *target = strongSelf;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         if (!target) return;
@@ -364,6 +362,21 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                         if (target->_captureStarted) return;
                         [target beginCapture];
                     });
+                }
+                /* 把握手期间攒下的 PCM 按 3200B 分片补发（helper 单帧上限 6400B） */
+                NSData *backlog = nil;
+                @synchronized (strongSelf) {
+                    backlog = strongSelf->_pendingPCM;
+                    strongSelf->_pendingPCM = nil;
+                }
+                if (backlog.length > 0) {
+                    const NSUInteger chunk = 0xC80;
+                    for (NSUInteger off = 0; off < backlog.length; off += chunk) {
+                        NSUInteger n = MIN(chunk, backlog.length - off);
+                        [strongSelf->_service sendPCM:[backlog subdataWithRange:NSMakeRange(off, n)]];
+                    }
+                    PDDiagLog(@"[voice] ready 补发积压 PCM bytes=%lu",
+                              (unsigned long)backlog.length);
                 }
                 return;
             }
@@ -410,7 +423,19 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             [self completeOnQueue:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
                                                       code:PDVoiceErrorService
                                                   userInfo:nil]];
+            return;
         }
+
+        /* 提前开始录音：不等 ready（握手约 1–2 秒），先把 PCM 攒起来，
+         * ready 事件到达后补发。这样长按后的第一句话不会被丢掉。 */
+        dispatch_async(dispatch_get_main_queue(), ^{
+            PDCloudVoiceInput *target = weakSelf;
+            if (!target) return;
+            if (![target current:generation]) return;
+            if (!target->_running) return;
+            if (target->_captureStarted) return;
+            [target beginCapture];
+        });
     });
 
     return YES;
@@ -592,7 +617,21 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         _noiseFloor = rms * kPDVoiceNoiseFloorRise + _noiseFloor * kPDVoiceNoiseFloorDecay;
     }
 
-    [_service sendPCM:pcm];
+    if (_service.ready) {
+        [_service sendPCM:pcm];
+        return;
+    }
+
+    /* helper 的 ready 要等 WeType WebSocket 握手（实机约 1–2 秒）。这之前录到的
+     * PCM 先攒着，ready 到达后按 3200B 分片补发，否则开头两秒语音会直接丢掉。 */
+    @synchronized (self) {
+        if (_pendingPCM == nil) {
+            _pendingPCM = [NSMutableData data];
+        }
+        if (_pendingPCM.length < 512 * 1024) {
+            [_pendingPCM appendData:pcm];
+        }
+    }
 }
 
 /* 0x240f0：timer 每 100ms 一次。
@@ -685,10 +724,11 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         return;
     }
 
-    if (!_captureStarted) {
-        /* 还没连上/还没开始采集就松手：按正常取消处理，不要弹「语音输入失败」。
-         * 实机 12:00:24 的 code=7 就是短按 1 秒内松手触发的。 */
-        PDDiagLog(@"[voice] 未开始采集即收尾，按取消处理");
+    if (!_captureStarted || !_service.ready) {
+        /* 采集尚未开始，或 helper 还没 ready（还在握手）：按正常取消处理，
+         * 不要弹「语音输入失败」，也不要往未就绪的连接发 finish。 */
+        PDDiagLog(@"[voice] 未就绪即收尾（capture=%d ready=%d），按取消处理",
+                  (int)_captureStarted, (int)_service.ready);
         [self completeOnQueue:nil];
         return;
     }
@@ -777,6 +817,10 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     _service = nil;
 
     _captureStarted = NO;
+
+    @synchronized (self) {
+        _pendingPCM = nil;
+    }
 }
 
 /* 0x24754：任意线程上收尾，回调切主线程。
