@@ -21,7 +21,7 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前源码提交：`a70b74b6c7408599a04e45e0dc25e9a0660450ca`（build-102 设备工具/截图回执与录音上限，CI 与验包通过，待实机；详见末尾 build-102 节）
+- 当前源码提交：`4127215254f21b11f406a9f43f6269d8b8ca22ee`（build-103 点按/列表/截图一次性，CI 与验包通过，待实机；详见末尾 build-103 节）
 - 前一提交：`02cdc86d70e3e5ec8d9b3703a6e7ff2d6b9db0bc`（build-84 语音计时器 + helper 诊断 + 录音 HUD）
 - 提交说明：`fix(chat): remove stray turnStateHandler call`
 - 工作树：源码与交接文档已推送；未合并 `main`
@@ -618,6 +618,34 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 - 源码包 SHA-256：`7723ee909e962bfb944974400d8271dce46c77f04082d3815c370fd408f6d297`；主体 UUID `9d97ae97-f472-369e-aa5b-fd7d70ed64b7`；设置包 UUID `93d3789e-f79b-328b-822c-69eb6e6a1375`。运行时计时/截图标记与设置页新滑条标记均存在。
 - 同批 full 包 SHA-256：`8eb3832e532ba7dd6afad19b032d39b9aeba3b4a41bd935d44d020ade84e2a54`，不含本轮源码修复，不用于本次验证。
 - 实机待验：截图描述、屏幕信息/读屏、一个受控设备动作；工具调用均有可读回执。录音测试短时滑条上限、再次点击结束、静音收尾、多轮稳定。素材导入器未改；不合并 main、不建 Release/tag、不更新源站。
+
+## build-103：点按/列表/截图一次性（2026-12-09，CI 与产物核验通过、待实机）
+
+### 实机反馈（diag，build-102）
+- 录音 3 秒无声收尾正常；截图首次识别正常。三个新问题：
+  1. 多次复述截图、重新截图未执行，一直读第一张旧截图识别；
+  2. 打开应用失败：点图标坐标准，但变成长按 → 图标进入选中/抖动态；
+  3. `[device-tool] exception tool=list_apps name=NSInvalidArgumentException`。
+
+### 修改（提交 `4127215`）
+- `PDNative_IOSMCPHIDManager.m`：`tapAtPoint:`/`doubleTapAtPoint:` 删掉 `_hidQueue` 之外的同步重复触摸块，每次点按只发一次 down→up（此前同点重复触发，SpringBoard 判成按住 → 图标选中）。
+- `PDDeviceNativeExecutor.m`：`executeListApps` 改为 `listInstalledApps:@{@"include_system":@(!userOnly)}`（原传 NSNumber，方法要 NSDictionary 读 `include_system` → NSInvalidArgumentException）。
+- `PDChatService.m`：新增 `PDStripToolImages`，`persistHistory` 不再把工具图片 base64 落盘；`requestRound` 构造完请求体后从 `_mutableHistory` 剥掉 tool 消息的 `images`，截图只进紧接着的一轮。
+- `PDDeviceTools.m`：异常诊断补 `reason`。
+
+### 构建
+- 本地 `check_contracts.py` / `check_layers.py` / `check_structure.py` / `git diff --check` 全通过。
+- build-103 / run `48372179961`，HEAD `4127215254f21b11f406a9f43f6269d8b8ca22ee`：<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48372179961>，全部检查通过，Release skipped。
+- 设置面板 `built: build/prefs/PetDFYPrefs (522112 bytes)` 源码构建；selector parity `TOTAL missing: 0`。
+- 当前源码测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`；原始包与日志在 `current/build-103/`，build-102 已移到 `archive/build-102/`。
+- 源码包 SHA-256：`1e25d22355c1abc14fc3934262314d33666e3a336e69b29cdab1b99cb0d4b53f`；主体 UUID `b7369bc8-3bf0-3414-a5c4-cb77dd9b7332`（arm64e/0755，CFString isa auth=2463/plain=0）；设置包 UUID `25330ae8-aa89-3582-a51e-25145696b657`（auth=692/plain=0）。标记 `include_system`/`screenshot_attached`/`continuous=off` 均存在。
+- 同批 full 包 SHA-256：`505f9c01630f157f05e0137584581d21d0dd70b3f066f70656ab21ee5b854123`，不含本轮源码修复，不用于验证。
+
+### 实机待验（本轮收工，改天验证）
+1. 设备操控：点图标应为单击并打开应用，不再变长按/图标选中；`list_apps` 不再抛异常、能拿到 bundle_id 走 launch_app。
+2. 截图：第一次识别正常；再次让宠物截图应重新截取，不再复述第一张旧图。
+3. 回归：录音点击启停、3 秒静音收尾、10–120 秒滑条上限、多次语音稳定；输入框与键盘避让不回归。
+4. 素材导入器未改；不合并 main、不建 Release/tag、不更新源站。
 
 ## 新会话接手顺序
 
