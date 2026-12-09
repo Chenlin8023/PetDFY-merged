@@ -408,6 +408,31 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 2. 若仍重启：**最后一条 `[voice-cap]` 行就是断点**（例如停在 `newInput` 说明崩溃在 AudioQueue 创建，停在 `active` 说明在 AVAudioSession 激活）。把该行与下一次 bootstrap 的时间一起回传即可。
 3. 如果 `start status=0` 后仍无 PCM：看 `[voice] 收到首批 PCM` 是否出现，以及 `[voice-stderr]` 的 helper 侧输出。
 
+## build-91：beginCapture 改主队列 + 调用点探针（2026-12-09）
+
+### 实机证据（diag(14)，build-90）
+- 长按流程：`[voice-event] type=ready` → `[voice-cap] enter` → `session ok` → `category err=nil` → `active err=nil`，随后 SpringBoard 直接重启；**没有** `[voice-cap] newInput`。
+- 说明崩溃点在 `AudioQueueNewInputWithDispatchQueue` 调用内部（中间只剩 ASBD 赋值与队列取用）。
+- `recordPermission=1735552628` 的十六进制是 `0x67726E74` = ASCII **"grnt"**（granted）→ 麦克风权限不是问题。
+
+### 假设与修复（提交 `a308119`）
+- 原版同设备同进程能过这一步，差异只剩调用线程/上下文。原版 ready 分支可能把 `beginCapture` 排到主队列（重建注释“只能在 _workQueue 调用”只是推断）。
+- ready 分支改为 `dispatch_async(dispatch_get_main_queue())` 后调用 `beginCapture`，并用 `current:generation` / `_running` / `_captureStarted` 三重校验防迟到。
+- 新增 `[voice-cap] callBegin queue=… mainThread=…`，用于确认调用发生时是否在主线程、以及是否真正进入 AudioQueue 调用。
+
+### 构建
+- CI：run `48295690731` / build `91`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48295690731>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b91/com.ojbkclub.petdfy_0.1.9-merge2+build.91_iphoneos-arm64e.deb`
+- SHA-256：`6c75134070a9904ca287acbb183f488352aae6f44deef7a7342f89125208abeb`
+- dylib arm64e UUID：`05c38ab7-c0bd-3876-947f-a76c1a82e40a`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.91_iphoneos-arm64e.deb`，SHA-256 `88deb787ec293849fefa55a02f2ca462b7040f7f66ea3ed0ce440212e984e071`（不含本轮源码修复）。
+
+### 实机验收点
+1. 先看 `[voice-cap] callBegin queue=… mainThread=1` 是否出现。
+2. 出现且随后仍是重启 → 崩溃与线程无关，下一步换 `AudioQueueNewInput`（C 回调）或 AVAudioEngine 路径。
+3. 出现 `[voice-cap] newInput status=0` → 说明 AudioQueue 创建通过，继续看 `alloc/start/PCM`。
+4. 若连 `callBegin` 都没有 → 崩溃在格式/队列准备段，回传最后一行即可。
+
 ## 新会话接手顺序
 
 ```text
