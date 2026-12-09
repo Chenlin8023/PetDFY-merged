@@ -564,6 +564,38 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 3. 松手后 `[voice] complete … transcriptLen>0`，final 回填输入框。
 4. 若仍有异常，回传 `[voice-q]` 最后几行 + 崩溃文件新增段。
 
+## build-98：录音按钮 + 键盘避让 + 截图链路（2026-12-09）
+
+### 本轮需求
+1. 长按语音改为输入框底部 🎙 按钮，点击开始/结束；
+2. 双击桌宠开输入框时：输入框贴键盘上沿、桌宠抬到键盘上方，不再出现“输入框在屏幕顶部 / 收键盘才回宠物头顶”；
+3. 设备操控截图开启后仍截不到图，模型回复 `NSCFConstantString`；
+4. 询问语音最大时长。
+
+### 实现（提交 `6af155c`）
+- **🎙 按钮**：`PDChatController` 输入框底部、相机旁边新增 `micButton`；布局扣除相机+麦克风宽度，composer 起点右移。`micPressed:` 录音中再点=结束。`startVoiceInput` 检测输入框已打开时**跳过 showComposer**，保留已输入草稿（showComposer 会清空文本）。
+- **键盘布局**：`keyboardChanged:` 不再信任转换后的 origin.y，只取键盘高度并从视图高度反推上沿；`layoutBubbles`/`repositionBubbles` 用 `viewH - keyboardHeight` 作为键盘顶，且要求高于 safeTop+40 才生效，修掉输入框跳到屏幕顶部。
+- **桌宠避让**：`PDKeyboardMonitor` 的私有 arbiter hook 在还原版里是空实现，状态永远不会变；改为在 `PDOverlayController` 订阅 `UIKeyboardWillShow/WillChangeFrame/WillHide`，解析键盘高度灌入 monitor，`changeHandler` 立即 `layoutPet`；`layoutPet` 在键盘可见时把桌宠整体夹到 `keyboardTop - extra - petHeight`（拖拽过的位置也临时上移，收键盘后回原位）。
+- **截图链路**：`PDNative_ScreenManager` 的 payload `data` 是 **base64 NSString**，旧 `executeScreenshot` 要求 NSData 且丢弃了 content → 每次「截屏失败」。现在兼容 NSData/NSString，返回 structuredContent（mime/width/height/source），并通过私有键 `_screenshot` 把 base64 交给 `PDChatService.recordTool:`；后者转成 NSData 存进工具消息 `images`、从 tool content JSON 中移除大 payload；`PDAIMessagesFromHistory` 收集工具图片，作为一条用户图片消息附在下一轮请求里，模型才真正看得到截图。
+
+### 语音最大时长（回答）
+- 当前源码版**没有硬性上限**：`kPDVoiceMaxDuration`（原版 120 秒）只在 tick 里生效，而连续录音模式下 tick 路径被绕过，且重建版没有真正创建 tick 定时器；实际只受用户松手、helper/WeType 服务端超时与内存限制。
+- 设置里的「连续录音」对应偏好 `AIVoiceContinuous`（默认开）。若要加“最长 N 秒自动结束”，需要显式加定时器/上限，可下一轮按需实现。
+
+### 构建
+- CI：run `48339921358` / build `98`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48339921358>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`
+  （原名 `com.ojbkclub.petdfy_0.1.9-merge2+build.98_iphoneos-arm64e.deb`）
+- SHA-256：`fbdc6ddb919115c6c8f9f083274b93e10e821f5253e8b313c02fc10b201d086a`
+- dylib arm64e UUID：`160781d5-f7f3-3629-88f2-c02b721230b4`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.98_iphoneos-arm64e.deb`，SHA-256 `5d16b4494074df96a8a7ac441716dc4f271c4a72b949752e43782b545b8173b4`（不含本轮源码修复）。
+
+### 实机验收点
+1. 输入框底部 🎙 可点：点后出现“正在聆听”，说话出字；录音中再点结束并回填，不清空原有草稿。
+2. 双击开输入框：输入框贴在键盘上沿，桌宠抬到键盘上方；收键盘后两者回原位。
+3. 设备操控截图：宠物截图后能描述画面内容，工具回执不再出现 `NSCFConstantString`/截屏失败。
+4. 连续多次语音仍稳定（build-97 的逐字越界修复）。
+
 ## 新会话接手顺序
 
 ```text
