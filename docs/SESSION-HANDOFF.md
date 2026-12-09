@@ -21,9 +21,9 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`23367bde4a9d147e10d3eda4dde19e54e7fc17ee`（build-81 语音崩溃修复 + 偏好实时刷新）
-- 前一提交：`2a03876e2da255a2315195b5de2bf8cca7e34e60`（build-80 输入布局 + 长按语音）
-- 提交说明：`fix(voice,chat): drop unsafe jbroot call and live-reload chat prefs`
+- 当前提交：`02cdc86d70e3e5ec8d9b3703a6e7ff2d6b9db0bc`（build-84 语音计时器 + helper 诊断 + 录音 HUD）
+- 前一提交：`23367bde4a9d147e10d3eda4dde19e54e7fc17ee`（build-81 语音崩溃修复 + 偏好实时刷新）
+- 提交说明：`fix(voice): initialize audio watchdog timestamps`
 - 工作树：源码与交接文档已推送；未合并 `main`
 - 基线：`fix/ask-display-parity` / `e2541518854fdd3a82b2ae19d0c2855f96a3417e`（build-75）
 
@@ -245,6 +245,40 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 ### 实机验收点
 1. 长按桌宠不再进安全模式；日志应有 `[voice] helper=…` / `helper 已拉起 pid=…` / `capture start status` / `收到首批 PCM`。若仍失败，按 `[voice]` 行定位（helper 未找到、spawn errno、permission、service error）。
 2. 设置页改气泡比例/字号：已打开的聊天面板应立即变化；输入框宽度下限仍生效。
+
+## build-82：语音 helper 诊断与录音状态条（2026-12-09）
+
+### 实机证据（diag(9)，build-81）
+- 长按不再安全模式（`_jbroot` 崩溃已消除）。
+- `[voice] 语音输入=ON`；`hover pressed: tag=1 action=voice`；`[voice] start lang=zh-Hans recordPermission=1735552628` —— 该枚举在 SpringBoard 内返回异常值，不是 0/1/2，不能作为硬闸门。
+- `[voice] helper=<.jbroot-…>/Library/Application Support/PetDFY/petdfy-voice` 后只有 `[voice] read done err=89`（`ECANCELED`），没有 `capture start`/首批 PCM → helper 已拉起但立刻退出，socket 被取消。
+- `[voice] helper 已拉起` 之类的日志可能被 `PDDiagLog` 的 14 字符前缀限流吞掉（`[voice] helper=` 与 `[voice] helper 已拉起` 同前缀）。
+
+### 本轮改动
+- `PDVoiceServiceConnection.m`
+  - helper stderr 改写到 `/var/mobile/Media/petdfy-voice.err`（不再 `/dev/null`），下次可直接看退出原因。
+  - spawn socket 同时 dup 到 fd 0/1/3，兼容不同 helper 版本读的 fd。
+  - `posix_spawn_file_actions_addchdir_np` 把工作目录切到 helper 所在目录，避免相对路径资源失败。
+  - 子进程退出用 `waitpid(WNOHANG)` 记录 `status`（`[voice-child] exit`）；读错误改为 `[voice-read] done err=… (strerror)`；spawn 成功/失败改用 `[voice-spawn]` 前缀，避免被限流。
+- `PDCloudVoiceInput.m`
+  - 去掉 `recordPermission != Granted` 的硬返回（该值在 SpringBoard 内不可信）；只记录 `[voice-perm]`，让 `AVAudioSession`/AudioQueue 用真实错误码报错。
+- `PDChatController.m`
+  - 新增录音状态条：`🎙 正在聆听… 松手结束`（录音中，脉冲闪烁）→ `✍️ 正在转写…`（松手后）→ 完成/失败移除；挂在聊天视图顶部，tag `0x7E57`。
+  - `startVoiceInput` / 语音 `stateHandler` / `endVoiceInput` / `completionHandler` / `cancelVoiceInput` 全部接入。
+
+### 构建
+- 提交 `3dd22c5`（`fix(voice): capture helper stderr and show recording HUD`）+ `654f9dd`（去掉 iOS 不可用的 `posix_spawn_file_actions_addchdir_np`）+ `02cdc86`（初始化 `_lastAudioAt/_lastSpeechAt/_recordedAt`，修复首次 tick 立即误判 12 秒音频超时 → cancel/err=89）。
+- 中间失败记录：run `48278479722` 在 `Build dylibs + package` 失败（`posix_spawn_file_actions_addchdir_np` unavailable on iOS）；run `48278943013` 因发现计时器 bug 被主动取消，未作为交付；因此 build 编号跳到 84。
+- 最终 CI：run `48279501029` / build `84`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48279501029>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e 验证、artifact 上传成功；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-voice-watchdog/PetDFY-deb-0.1.9-merge2+build.84/com.ojbkclub.petdfy_0.1.9-merge2+build.84_iphoneos-arm64e.deb`
+- SHA-256：`fd95542c9ed935abfb1c4dd9607dcb163a91e951e3e06cbf0f1fc727bed7612e`
+- 本地只读核验：`0.1.9-merge2+build.84` / `iphoneos-arm64e`；dylib arm64e UUID `b92795e7-e7ed-3379-8189-d85e170797fd`；`[voice-spawn]`、`[voice-child]`、`[voice-read]`、`petdfy-voice.err`、`[voice-perm]`、`正在聆听/正在转写`（UTF-16）均在包内。
+- 同批 `full.84` 是原版二进制加 hooks，不含本轮源码修复，不用于验证。
+
+### 实机验收点
+1. 长按/点语音后应看到顶部“🎙 正在聆听… 松手结束”；松手变“✍️ 正在转写…”。
+2. 若仍无转写：回传 `petdfy-diag.txt` 的 `[voice-*]` 行 **以及 `/var/mobile/Media/petdfy-voice.err`**（helper 自己的 stderr），可直接判断是 fd、协议、网络还是签名/权限。
+3. 气泡比例/字号的半秒延迟已接受（不阻塞）。
 
 ## 新会话接手顺序
 
