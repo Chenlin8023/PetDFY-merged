@@ -305,6 +305,41 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 1. 长按只应看到顶部 HUD「🎙 正在聆听… 松手结束」，不应弹键盘；输入框应可见。
 2. 若仍失败：回传 `[voice-*]` 行与 `/var/mobile/Media/petdfy-voice.err`。`[voice-fail] head=` 给出 helper 首个包的十六进制；`[voice-event] type=` 若出现则说明协议已被解析。
 
+## build-88：语音事件回调 ABI 根因（2026-12-09）
+
+### 实机证据（build-87）
+- 长按出现顶部「🎙 正在聆听…」HUD 后**一闪即逝**，输入框弹出、无文字；多次长按后进入安全模式，未留下 `.ips`。
+- 与历史 diag 的 `[voice-spawn] pid=…` 后同一秒 `[voice-read] done err=89`、`[voice-child] exit status=15`（SIGTERM）完全一致：客户端在 helper 首个事件后立即走完 `completeOnQueue → cleanupOnQueue → [service cancel]`。
+
+### 根因（代码级，已确证）
+`PDVoiceServiceConnection.eventHandler` 在头文件与二进制里**只有一个参数**：
+- 普通帧 → `NSDictionary` 事件（`error` 事件的 `NSError` 归一化后放在 `event[@"error"]`）；
+- `fail:` → 直接投 `NSError`。
+
+但 `PDCloudVoiceInput` 把它写成两参块 `^(id event, NSError *error)`，再强转成单参指针 `(void (^)(id))` 调用。arm64 下调用方只填 x1，**第二个参数 error 读的是未初始化的 x2**：第一个 `ready` 事件就被判成「有错误」→ `completeOnQueue` → `cleanupOnQueue` → `kill(helper, SIGTERM)`。垃圾 `NSError` 指针随后在 `dictationFailed:` 里取 `.domain/.code`，多次长按即触发安全模式。历史 `[voice] end 忽略：未在录音` 也是 `cancelVoiceInput` 已把 `dictation` 置 nil 的结果。
+
+### 修复（提交 `12d58a4`）
+- `PDCloudVoiceInput.m`
+  - `onEvent` 改为单参块 `^(id event)`：`NSError` 直接 complete；字典事件先取 `event[@"error"]`，有 `NSError` 再 complete；`type`/`text` 做类型检查。
+  - `beginCapture` 的三处失败（`setCategory/setActive`、`AudioQueueNewInput`、`AudioQueueStart`）改为**主动 `completeOnQueue:`**，不再只写 `startError` 让 HUD 永久停在「正在聆听」。
+- `PDChatController.m`
+  - 新增 `voiceFocusSuppressed`：`startVoiceInput` 期间让 `showComposer` 跳过 `focusFirst(YES)` + 异步 `becomeFirstResponder`，彻底消除「长按弹键盘」竞态；`dictationFailed` 展示错误时同样抑制。
+  - 新增诊断：`[voice-hud] show/hide`、`[voice] startWithLanguage`、`[voice] complete err/transcriptLen`、`[voice] failed domain/code`、`[voice] event error/fail domain/code`、`[voice-focus] suppressed`。
+  - `dictationFailed:` 对 `PetDFY.VoiceService` 域也展示「语音输入失败，请重试。」（此前 helper/协议错误被静默吞掉）。
+
+### 构建
+- CI：run `48285505410` / build `88`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48285505410>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e 验证、artifact 上传全部通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b88/com.ojbkclub.petdfy_0.1.9-merge2+build.88_iphoneos-arm64e.deb`
+- SHA-256：`6bca1e8ca1d04d1f2ae08ad8a76c9a7b2d8172afc968669e353358dc2194a698`
+- dylib arm64e UUID：`592fbec0-4755-3fe9-a176-4e99ecdb3475`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.88_iphoneos-arm64e.deb`，SHA-256 `2dc8b34bfce09017bf834f00276a9c0e6778a5ea13de3515a7215aacb3293967`（原版二进制 + hooks，不含本轮源码修复）。
+- 本地只读核验：包内 dylib 含 `[voice] complete`、`[voice-hud] show`、`[voice] startWithLanguage`、`[voice-focus] suppressed`、`[voice] event error` 字符串。
+
+### 实机验收点
+1. 长按应看到 HUD 持续脉冲「🎙 正在聆听… 松手结束」，**键盘不弹**；保持长按期间输入框逐步出现 partial 文字。
+2. 松手显示「✍️ 正在转写…」，final 后文字留在输入框，不自动发送。
+3. 若失败：输入框会显示「语音输入失败，请重试。」（或麦克风权限提示），并回传 `petdfy-diag.txt` 中的 `[voice-*]` 行与 `/var/mobile/Media/petdfy-voice.err`。重点看 `[voice] event error domain/code`（helper 报错）、`[voice] event fail`（连接层）、`[voice] complete`（是否收到 final）。
+
 ## 新会话接手顺序
 
 ```text
