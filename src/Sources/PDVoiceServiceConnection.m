@@ -297,7 +297,15 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     unsigned char frameType = (unsigned char)command;
     [framed appendBytes:&frameType length:1];
     if (body) [framed appendData:body];
-    dispatch_io_write(channel, 0, dispatch_data_create(framed.bytes, framed.length, ioQueue, ^{}), ioQueue,
+    /* dispatch_data_create 不复制字节，且二进制里的 destructor 是空块；
+     * framed 是局部对象，函数返回后可能被释放 → dispatch_io_write 读到
+     * 已释放内存（PCM 一开始发送就会偶发崩在 libdispatch）。用析构块持有
+     * 一份不可变副本，直到 dispatch_data 被释放。 */
+    NSData *stableFrame = [framed copy];
+    dispatch_data_t frameData = dispatch_data_create(stableFrame.bytes, stableFrame.length, ioQueue, ^{
+        (void)stableFrame;
+    });
+    dispatch_io_write(channel, 0, frameData, ioQueue,
                       ^(BOOL done, dispatch_data_t data, int err) { });
 
     // 拉起 helper：socket 接到 fd 0/1（原版行为），stderr 落盘便于诊断。
@@ -505,8 +513,11 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     }
 
     PDVoiceServiceConnection *weakSelf = self;
-    dispatch_data_t data = dispatch_data_create(frame.bytes, length, self.queue, ^{
-        // destructor：二进制里是空块
+    /* 同上：frame 是调用方的局部 NSMutableData，dispatch_data_create 不拷贝，
+     * 空析构块不保证生命周期。用副本 + 捕获副本的析构块把字节钉住。 */
+    NSData *stableFrame = [frame copy];
+    dispatch_data_t data = dispatch_data_create(stableFrame.bytes, stableFrame.length, self.queue, ^{
+        (void)stableFrame;
     });
 
     dispatch_io_write(self.channel, 0, data, self.queue, ^(bool done, dispatch_data_t remainder, int error) {

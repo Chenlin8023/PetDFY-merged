@@ -426,22 +426,25 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         format.mBytesPerPacket = 2;
         format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
 
-        __weak PDCloudVoiceInput *weakSelf = self;
         AudioQueueRef queue = NULL;
         dispatch_queue_t callbackQueue = _captureQueue ?: dispatch_get_main_queue();
         PDDiagLog(@"[voice-cap] callBegin queue=%@ mainThread=%d",
                   callbackQueue, (int)[NSThread isMainThread]);
+        /* 原版回调块强捕获 self（块 +0x20 = self）；这里照做，避免 weak 表
+         * 在 AudioQueue 回调线程上参与首次访问。 */
+        PDCloudVoiceInput *callbackSelf = self;
         OSStatus status = AudioQueueNewInputWithDispatchQueue(&queue, &format, 0,
                                                               callbackQueue,
                                                               ^(AudioQueueRef q, AudioQueueBufferRef buffer,
                                                                 const AudioTimeStamp *ts, UInt32 packets,
                                                                 const AudioStreamPacketDescription *desc) {
-            PDCloudVoiceInput *strongSelf = weakSelf;
-            if (!strongSelf || !strongSelf->_running) return;
+            PDDiagLog(@"[voice-cap] cb bytes=%u",
+                      (unsigned)(buffer ? buffer->mAudioDataByteSize : 0));
+            if (!callbackSelf->_running) return;
             if (buffer && buffer->mAudioData && buffer->mAudioDataByteSize > 0) {
                 NSData *pcm = [NSData dataWithBytes:buffer->mAudioData
                                              length:buffer->mAudioDataByteSize];
-                [strongSelf consumePCM:pcm];
+                [callbackSelf consumePCM:pcm];
             }
             AudioQueueEnqueueBuffer(q, buffer, 0, NULL);
         });
@@ -473,16 +476,7 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             return;
         }
         _captureStarted = YES;
-
-        // 定时看门狗
-        dispatch_source_t watchdog = dispatch_source_create(&_dispatch_source_type_timer, 0, 0,
-                                                            callbackQueue);
-        if (watchdog) {
-            dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC),
-                                      DISPATCH_TIME_FOREVER, 100 * NSEC_PER_MSEC);
-            dispatch_source_set_event_handler(watchdog, ^{ });
-            dispatch_resume(watchdog);
-        }
+        PDDiagLog(@"[voice-cap] started active=%d", (int)_active);
         [self setActive:YES];
     } @catch (NSException *e) {
         PDDiagLog(@"[voice-cap] exception name=%@ reason=%@", e.name ?: @"?", e.reason ?: @"?");
@@ -628,9 +622,10 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     }
 
     if (!_captureStarted) {
-        [self completeOnQueue:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                  code:PDVoiceErrorUnexpectedFinal
-                                              userInfo:nil]];
+        /* 还没连上/还没开始采集就松手：按正常取消处理，不要弹「语音输入失败」。
+         * 实机 12:00:24 的 code=7 就是短按 1 秒内松手触发的。 */
+        PDDiagLog(@"[voice] 未开始采集即收尾，按取消处理");
+        [self completeOnQueue:nil];
         return;
     }
 
