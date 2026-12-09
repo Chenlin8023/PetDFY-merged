@@ -21,9 +21,9 @@
 - origin：`https://github.com/Chenlin8023/PetDFY-merged.git`
 - upstream：`https://github.com/hf805864818/PetDFY-merged.git`
 - 当前分支：`test/ime-composition-maintenance`
-- 当前提交：`2a03876e2da255a2315195b5de2bf8cca7e34e60`（build-80 输入布局 + 长按语音）
-- 前一提交：`581b06fe01c080689a22e9b249e01c91e6bfe5ec`（build-79 孤儿 tool_calls 修复，已实机确认）
-- 提交说明：`fix(chat,voice): auto-size composer and repair voice pipeline`
+- 当前提交：`23367bde4a9d147e10d3eda4dde19e54e7fc17ee`（build-81 语音崩溃修复 + 偏好实时刷新）
+- 前一提交：`2a03876e2da255a2315195b5de2bf8cca7e34e60`（build-80 输入布局 + 长按语音）
+- 提交说明：`fix(voice,chat): drop unsafe jbroot call and live-reload chat prefs`
 - 工作树：源码与交接文档已推送；未合并 `main`
 - 基线：`fix/ask-display-parity` / `e2541518854fdd3a82b2ae19d0c2855f96a3417e`（build-75）
 
@@ -210,6 +210,41 @@ SHA-256：
 1. 输入 1→2→3 行：气泡逐行即时长高，首行不被裁；BubbleSize 0.6 时仍保持整行可读，相机/发送不压字。
 2. 长按桌宠：进入输入框录音（占位「正在开启语音输入…」），松手后 partial/final 回填输入框；不再出现"全屏黑+麦克风但无动作"。
 3. 若录音失败，看 `[voice]` 日志：`recordPermission` 是否 Granted、helper 是否拉起、`capture start status`、是否有首批 PCM、helper 是否返回 error/ready。springboard 若麦克风权限未授予，需要 TCC 侧处理（不在本轮范围）。
+
+## build-81：长按录音 SIGBUS 修复 + 气泡比例/字号实时刷新（2026-12-09）
+
+### 崩溃证据
+`SpringBoard-2026-12-09-174615.ips`：`bug_type=309`、`EXC_BAD_ACCESS/SIGBUS`、`subtype 0x105`、faultingThread 16、queue `petdfy.cloudvoice`。栈：
+
+```text
+objc_msgSend
+PetDFY.dylib+0x73ab0   ← startCommand:payload: 内，紧接 bl _jbroot 的 claimAutoreleasedReturnValue
+PetDFY.dylib+0x736b8   ← startWithModel:traditional:
+PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
+```
+
+`llvm-objdump` 反汇编确认：`startCommand` 在 `0x73aa8 bl _jbroot` 后立刻 `0x73aac bl _objc_claimAutoreleasedReturnValue`。源码把 `jbroot` 声明成 `NSString *jbroot(NSString *)` 并直接调用，但该 C 符号实际 ABI 返回的不是 Objective-C 对象；ARC 对返回值做 claim 时解引用非对象指针 → SIGBUS 0x105。
+
+### 修复
+- `PDVoiceServiceConnection.m`：删除 `extern jbroot` 与 `dlsym`；helper 路径改用 `PDJailbreakExisting(@"/Library/Application Support/PetDFY/petdfy-voice")`（`PDJailbreak.h` 会扫描 rootful、`/var/jb`、`/var/containers/Bundle/Application/.jbroot-*`、`/rootfs`），再加 `/var/jb` 与 `/Library` 兜底；仍要求 executable。
+- 崩溃点不再有任何 `_jbroot` 引用。
+
+### 气泡比例 / 字号实时刷新
+- 原热重载链：设置页 → Darwin `com.susudear.petdfyprefs/saved` → `PDOverlayPrefsChanged` → `reloadEditableAppearance`；后者只重载外观/发色/布局，**没有通知 chat**。且 chat 读的是 `[PDPreferences shared]` 单例，overlay 重载的是自己的 `_preferences` 实例 → 值永远旧。
+- 修复：`reloadEditableAppearance` 增加 `[self.chatController reloadPreferences]` 与 `[self.ai reloadPreferences]`；`PDChatController.reloadPreferences` 开头 `[prefs reload]`，结尾在视图已加载且未关闭时直接 `layoutBubbles`。
+- 现在设置页改 `BubbleSize` / `FontSize` 后，已打开的聊天面板立即重排（键名仍是 BubbleSize / FontSize）。
+
+### 构建
+- 提交 `23367bd`（`fix(voice,chat): drop unsafe jbroot call and live-reload chat prefs`），本地三项静态门禁 + `git diff --check` 通过。
+- CI：run `48275260251` / build `81`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48275260251>；Apple/Xcode 构建、Prefs、layout、dylib/package、selector parity（TOTAL missing 0）、full package、arm64e 验证、artifact 上传成功；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-voice-crashfix/PetDFY-deb-0.1.9-merge2+build.81/com.ojbkclub.petdfy_0.1.9-merge2+build.81_iphoneos-arm64e.deb`
+- SHA-256：`93c1d14fff68353ec30aa6249dc180a430f84a3e49f45a62a340ca1cb30c3555`
+- 本地只读核验：`0.1.9-merge2+build.81` / `iphoneos-arm64e`；dylib arm64e UUID `66045e5e-7012-3b44-a5ca-1cfdcb8ab313`；`[voice] helper=`、`capture start status`、`[history-repair]`、`tool call interrupted` 标记在包内；二进制中已无 `_jbroot` 字符串引用。
+- 同批 `full.81` 是原版二进制加 hooks，不含本轮源码修复，不用于验证。
+
+### 实机验收点
+1. 长按桌宠不再进安全模式；日志应有 `[voice] helper=…` / `helper 已拉起 pid=…` / `capture start status` / `收到首批 PCM`。若仍失败，按 `[voice]` 行定位（helper 未找到、spawn errno、permission、service error）。
+2. 设置页改气泡比例/字号：已打开的聊天面板应立即变化；输入框宽度下限仍生效。
 
 ## 新会话接手顺序
 
