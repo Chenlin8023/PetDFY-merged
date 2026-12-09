@@ -62,6 +62,11 @@ static CALayer *PDDotLayer(id dot);
 @property (nonatomic, strong) PDComposerTextView *composer;
 @property (nonatomic, strong) UILabel *placeholder;
 @property (nonatomic, copy) NSString *lastError;
+/* 语音输入期间抑制 showComposer 的自动聚焦：showComposer 内部把
+ * becomeFirstResponder 异步排到主队列，而长按语音期间我们又要 resign，
+ * 两者竞态就是实机「长按先弹键盘、再收起」的来源。启动录音时置位，
+ * showComposer 同步读取后即可复位。 */
+@property (nonatomic, assign) BOOL voiceFocusSuppressed;
 - (NSString *)lastText;
 - (void)enqueueUserText:(NSString *)text images:(NSArray *)images;
 /// 语音录制状态条（可见的「正在聆听/正在转写」提示，长按时不再像普通打字）。
@@ -1020,6 +1025,7 @@ static inline double PDClampD(double v, double lo, double hi) {
         [host addSubview:hud];
     }
     hud.text = text ?: @"";
+    PDDiagLog(@"[voice-hud] show text=%@", text ?: @"?");
     CGSize fit = [hud sizeThatFits:CGSizeMake([host bounds].size.width - 40.0, 40.0)];
     CGFloat w = MIN([host bounds].size.width - 32.0, ceil(fit.width) + 28.0);
     CGFloat top = [host safeAreaInsets].top + 12.0;
@@ -1038,6 +1044,7 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 - (void)hideVoiceHUD {
     if (![self isViewLoaded]) return;
+    PDDiagLog(@"[voice-hud] hide");
     UIView *hud = [[self view] viewWithTag:kPDVoiceHUDTag];
     [hud.layer removeAllAnimations];
     [hud removeFromSuperview];
@@ -1096,18 +1103,18 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
     if ([self pendingDictation]) return;
 
+    /* 语音输入：只展示输入气泡，不把键盘拉起来。
+     * showComposer 里的 becomeFirstResponder 是异步块，同步 resign 会先执行、
+     * 随后键盘又被拉起 → 实机看起来像「长按进入打字模式」。用标志位让
+     * showComposer 本轮直接跳过聚焦即可，不依赖两次异步块的先后。 */
+    self.voiceFocusSuppressed = YES;
     [self showComposer];
+    self.voiceFocusSuppressed = NO;
     if (![[self inputFrame] isHidden]) {
         [self stopSpeech];
     }
 
     [self.composer resignFirstResponder];
-    /* showComposer 把 becomeFirstResponder 异步排到主队列；同步 resign 会先执行、
-     * 随后键盘又被拉起来 → 长按语音看起来像进入打字模式。这里再排一次 resign，
-     * 保证在 showComposer 的 become 之后执行。 */
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[self composer] resignFirstResponder];
-    });
 
     NSRange sel = [self.composer selectedRange];
     NSString *text = [self.composer text] ?: @"";
@@ -1161,6 +1168,10 @@ static inline double PDClampD(double v, double lo, double hi) {
         [dictation setCompletionHandler:^(NSString *transcript, NSError *error) {
             PDChatController *strong = weakSelf;
             if (!strong || [strong dictationRequest] != request) return;
+            PDDiagLog(@"[voice] complete err=%@/%ld transcriptLen=%lu request=%ld",
+                      error ? [error domain] : @"nil", error ? (long)[error code] : 0L,
+                      (unsigned long)([transcript isKindOfClass:[NSString class]] ? transcript.length : 0),
+                      (long)request);
             if (error) {
                 [strong dictationFailed:error];
                 return;
@@ -1171,7 +1182,10 @@ static inline double PDClampD(double v, double lo, double hi) {
             }
             [strong hideVoiceHUD];
         }];
-        if (![dictation startWithLanguage:language] && dictation.startError) {
+        BOOL started = [dictation startWithLanguage:language];
+        PDDiagLog(@"[voice] startWithLanguage=%d startError=%@",
+                  (int)started, dictation.startError ?: @"nil");
+        if (!started && dictation.startError) {
             [self dictationFailed:dictation.startError];
         }
     }
@@ -1508,12 +1522,16 @@ static inline double PDClampD(double v, double lo, double hi) {
      * 会让输入法把「窗口切换」当成组合结束并补一个空格 ——
      * 实机就是「第一个字母自动空格」。setChatKeyboardFocus: 已改为幂等。 */
     void (^focusFirst)(BOOL) = [self keyboardFocusHandler];
-    if (focusFirst) {
-        focusFirst(YES);
+    if (!self.voiceFocusSuppressed) {
+        if (focusFirst) {
+            focusFirst(YES);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf.composer becomeFirstResponder];
+        });
+    } else {
+        PDDiagLog(@"[voice-focus] suppressed (dictation composer shown without keyboard)");
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [weakSelf.composer becomeFirstResponder];
-    });
 
     if (![[self replyBubble] isHidden]) [[self replyBubble] setHidden:YES];
     (void)[[self placeholder] text];
@@ -1675,14 +1693,18 @@ static inline double PDClampD(double v, double lo, double hi) {
 
 // Observed 0x1b0ec（四个域名分支逐条比对）
 - (void)dictationFailed:(NSError *)error {
-    // 0x19ce8：先取消听写；仅当错误来自 CloudVoiceInput 才提示，其余静默
+    // 0x19ce8：先取消听写；CloudVoiceInput 与 VoiceService（helper/协议）都提示
+    PDDiagLog(@"[voice] failed domain=%@ code=%ld", [error domain] ?: @"nil", (long)[error code]);
     [self cancelVoiceInput];
-    BOOL fromCloudVoice = [[error domain] isEqual:@"PetDFY.CloudVoiceInput"];
+    BOOL fromVoice = [[error domain] isEqual:@"PetDFY.CloudVoiceInput"]
+                  || [[error domain] isEqual:@"PetDFY.VoiceService"];
     NSInteger code = [error code];
-    if (!fromCloudVoice) return;
+    if (!fromVoice) return;
 
     NSString *message = code == -1 ? @"麦克风不可用，请检查权限。" : @"语音输入失败，请重试。";
+    self.voiceFocusSuppressed = YES;
     [self showComposer];
+    self.voiceFocusSuppressed = NO;
     [[self composer] setText:message];
     (void)[[self placeholder] text];
     [self setPendingDictation:NO];

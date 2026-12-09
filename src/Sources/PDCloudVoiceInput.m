@@ -245,7 +245,16 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         _service = [[PDVoiceServiceConnection alloc] initWithQueue:_workQueue];
 
         PDCloudVoiceInput *weakSelf = self;
-        void (^onEvent)(id, NSError *) = ^(id event, NSError *error) {
+        /* 二进制里 eventHandler 只有一个参数（见 PDVoiceServiceConnection.h）：
+         *   · fail:            → 直接投 NSError
+         *   · type=="error" 帧 → 归一化成 NSError 后放进 event[@"error"]
+         * 旧还原写成 (id, NSError *) 两参块、再强转成单参指针调用：arm64 调用方
+         * 只填 x1，第二个参数是未初始化的 x2 —— 第一个 ready 事件就被当成
+         * 「有错误」直接 complete→cancel（实机 HUD 一闪即逝、helper 立刻
+         * SIGTERM status=15 / read err=89），垃圾 NSError 指针还会在
+         * dictationFailed: 里取 .domain → 多次长按进安全模式。
+         */
+        void (^onEvent)(id) = ^(id event) {
             PDCloudVoiceInput *strongSelf = weakSelf;
             if (!strongSelf) {
                 return;
@@ -256,12 +265,30 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             if (!strongSelf->_running) {
                 return;
             }
-            if (error) {
-                [strongSelf completeOnQueue:error];
+
+            if ([event isKindOfClass:[NSError class]]) {
+                PDDiagLog(@"[voice] event fail domain=%@ code=%ld",
+                          [(NSError *)event domain], (long)[(NSError *)event code]);
+                [strongSelf completeOnQueue:(NSError *)event];
+                return;
+            }
+            if (![event isKindOfClass:[NSDictionary class]]) {
+                return;
+            }
+            NSDictionary *dict = (NSDictionary *)event;
+
+            id eventError = dict[@"error"];
+            if ([eventError isKindOfClass:[NSError class]]) {
+                PDDiagLog(@"[voice] event error domain=%@ code=%ld",
+                          [(NSError *)eventError domain], (long)[(NSError *)eventError code]);
+                [strongSelf completeOnQueue:(NSError *)eventError];
                 return;
             }
 
-            NSString *type = event[@"type"];
+            NSString *type = dict[@"type"];
+            if (![type isKindOfClass:[NSString class]]) {
+                return;
+            }
             if ([type isEqual:@"ready"]) {
                 if (!strongSelf->_captureStarted) {
                     [strongSelf beginCapture];
@@ -269,7 +296,8 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                 return;
             }
 
-            NSString *text = event[@"text"];
+            id textValue = dict[@"text"];
+            NSString *text = [textValue isKindOfClass:[NSString class]] ? (NSString *)textValue : @"";
             if ([type isEqual:@"final"]) {
                 if (!strongSelf->_stopping) {
                     [strongSelf completeOnQueue:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
@@ -304,7 +332,7 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                 }
             });
         };
-        _service.eventHandler = (void (^)(id))onEvent;
+        _service.eventHandler = onEvent;
 
         if (![_service startWithModel:model traditional:traditional]) {
             [self completeOnQueue:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
@@ -332,10 +360,14 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                     error:&sessionError];
     [session setActive:YES error:&sessionError];
     if (sessionError) {
-        [self setStartError:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                code:-1
-                                            userInfo:@{NSLocalizedDescriptionKey:
-                                                       sessionError.localizedDescription ?: @"音频会话启动失败"}]];
+        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
+                                                  code:-1
+                                              userInfo:@{NSLocalizedDescriptionKey:
+                                                         sessionError.localizedDescription ?: @"音频会话启动失败"}];
+        [self setStartError:voiceError];
+        /* startWithLanguage: 早已返回 YES，这里必须自己收尾，否则 HUD 永远停在
+         * 「正在聆听」而没有任何采集（原还原只 setStartError、无人读取）。 */
+        [self completeOnQueue:voiceError];
         return;
     }
     (void)previousCategory; (void)previousMode;
@@ -374,9 +406,11 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     });
     if (status != noErr) {
         PDDiagLog(@"[voice] AudioQueueNewInput 失败 status=%d", (int)status);
-        [self setStartError:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                code:(NSInteger)status
-                                            userInfo:@{NSLocalizedDescriptionKey: @"AudioQueue 创建失败"}]];
+        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
+                                                  code:(NSInteger)status
+                                              userInfo:@{NSLocalizedDescriptionKey: @"AudioQueue 创建失败"}];
+        [self setStartError:voiceError];
+        [self completeOnQueue:voiceError];
         return;
     }
     _queueRef = queue;
@@ -398,9 +432,11 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     OSStatus startStatus = AudioQueueStart(queue, NULL);
     PDDiagLog(@"[voice] capture start status=%d", (int)startStatus);
     if (startStatus != noErr) {
-        [self setStartError:[NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                code:(NSInteger)startStatus
-                                            userInfo:@{NSLocalizedDescriptionKey: @"录音启动失败"}]];
+        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
+                                                  code:(NSInteger)startStatus
+                                              userInfo:@{NSLocalizedDescriptionKey: @"录音启动失败"}];
+        [self setStartError:voiceError];
+        [self completeOnQueue:voiceError];
         return;
     }
     _captureStarted = YES;
