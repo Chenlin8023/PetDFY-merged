@@ -218,11 +218,11 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                                                 QOS_CLASS_USER_INTERACTIVE, 0);
     _captureQueue = dispatch_queue_create("com.susudear.petdfy.voice.capture", capAttr);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    [center addObserver:self selector:@selector(handleInterruption:)
+    [center addObserver:self selector:@selector(interrupted:)
                    name:AVAudioSessionInterruptionNotification object:nil];
-    [center addObserver:self selector:@selector(handleRouteChange:)
+    [center addObserver:self selector:@selector(routeChanged:)
                    name:AVAudioSessionRouteChangeNotification object:nil];
-    [center addObserver:self selector:@selector(handleMediaServicesReset:)
+    [center addObserver:self selector:@selector(mediaReset:)
                    name:AVAudioSessionMediaServicesWereResetNotification object:nil];
     _mode = @"idle";
     return self;
