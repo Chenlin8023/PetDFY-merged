@@ -249,6 +249,102 @@ static NSArray *PDAIImageContentParts(NSString *text, NSArray *images) {
     return parts.count ? [parts copy] : nil;
 }
 
+/* 请求前修复 tool_calls 配对：build-77 实机崩溃在 recordTool 落盘前中断，
+ * conversation.json 里留下「assistant 带 tool_calls、没有对应 tool 回执」的
+ * 孤儿消息；此后每个请求都被供应商以 400 "insufficient tool messages" 拒绝。
+ * 这里只修复请求副本：为缺失的 tool_call_id 合成「调用被中断」回执，配对回执
+ * 紧跟其 assistant 消息，丢弃无主 tool 回执；不改写磁盘历史，也不丢调用声明。 */
+static NSDictionary *PDAIAssistantWithoutToolCalls(NSDictionary *message) {
+    NSMutableDictionary *copy = [message mutableCopy];
+    [copy removeObjectForKey:@"tool_calls"];
+    return [copy copy];
+}
+
+static NSArray *PDAIRepairToolCallMessages(NSArray *messages) {
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:[messages count]];
+    NSUInteger synthesized = 0;
+    NSUInteger dropped = 0;
+    NSUInteger stripped = 0;
+
+    for (NSUInteger i = 0; i < messages.count; i++) {
+        id item = messages[i];
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            dropped++;
+            continue;
+        }
+        NSDictionary *message = item;
+        NSString *role = message[@"role"];
+
+        if ([role isEqualToString:@"tool"]) {
+            dropped++;   // 没有前置 assistant tool_calls 认领
+            continue;
+        }
+
+        id calls = message[@"tool_calls"];
+        if (![role isEqualToString:@"assistant"] ||
+            ![calls isKindOfClass:[NSArray class]] ||
+            [(NSArray *)calls count] == 0) {
+            [out addObject:message];
+            continue;
+        }
+
+        NSMutableOrderedSet *expected = [NSMutableOrderedSet orderedSet];
+        for (id call in (NSArray *)calls) {
+            if (![call isKindOfClass:[NSDictionary class]]) continue;
+            id callID = ((NSDictionary *)call)[@"id"];
+            if ([callID isKindOfClass:[NSString class]] && [(NSString *)callID length]) {
+                [expected addObject:callID];
+            }
+        }
+        if (expected.count == 0) {
+            id content = message[@"content"];
+            BOOL hasContent = content && content != [NSNull null] &&
+                !([content isKindOfClass:[NSString class]] && [(NSString *)content length] == 0);
+            if (hasContent) [out addObject:PDAIAssistantWithoutToolCalls(message)];
+            stripped++;
+            continue;
+        }
+
+        [out addObject:message];
+
+        NSMutableDictionary *found = [NSMutableDictionary dictionary];
+        NSUInteger j = i + 1;
+        while (j < messages.count) {
+            id next = messages[j];
+            if (![next isKindOfClass:[NSDictionary class]]) { j++; continue; }
+            if (![((NSDictionary *)next)[@"role"] isEqualToString:@"tool"]) break;
+            id callID = ((NSDictionary *)next)[@"tool_call_id"];
+            if ([callID isKindOfClass:[NSString class]] &&
+                [expected containsObject:callID] && !found[callID]) {
+                found[callID] = next;
+            } else {
+                dropped++;
+            }
+            j++;
+        }
+        for (NSString *callID in expected) {
+            NSDictionary *toolMessage = found[callID];
+            if (!toolMessage) {
+                synthesized++;
+                toolMessage = @{
+                    @"role": @"tool",
+                    @"tool_call_id": callID,
+                    @"content": @"{\"error\":\"tool call interrupted\"}",
+                };
+            }
+            [out addObject:toolMessage];
+        }
+        i = j - 1;
+    }
+
+    if (synthesized || dropped || stripped) {
+        PDDiagLog(@"[history-repair] synthesized=%lu dropped=%lu stripped=%lu",
+                  (unsigned long)synthesized, (unsigned long)dropped,
+                  (unsigned long)stripped);
+    }
+    return [out copy];
+}
+
 static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
     NSMutableArray *messages = [NSMutableArray array];
     if ([history isKindOfClass:[NSArray class]]) {
@@ -295,10 +391,11 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
     if ([prompt isKindOfClass:[NSString class]] && [(NSString *)prompt length]) {
         [messages addObject:@{ @"role": @"user", @"content": prompt }];
     }
-    if (!messages.count) {
-        [messages addObject:@{ @"role": @"user", @"content": @"" }];
+    NSArray *repaired = PDAIRepairToolCallMessages(messages);
+    if (!repaired.count) {
+        repaired = @[ @{ @"role": @"user", @"content": @"" } ];
     }
-    return messages;
+    return repaired;
 }
 
 id _PDAIRequestBody(id prompt, id history, id tools, id options,
