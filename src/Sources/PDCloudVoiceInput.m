@@ -279,9 +279,12 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
 
             id eventError = dict[@"error"];
             if ([eventError isKindOfClass:[NSError class]]) {
-                PDDiagLog(@"[voice] event error domain=%@ code=%ld",
-                          [(NSError *)eventError domain], (long)[(NSError *)eventError code]);
-                [strongSelf completeOnQueue:(NSError *)eventError];
+                NSError *err = (NSError *)eventError;
+                PDDiagLog(@"[voice] event error domain=%@ code=%ld stage=%@ helper=%@",
+                          [err domain], (long)[err code],
+                          err.userInfo[@"stage"] ?: @"-",
+                          err.userInfo[@"helper"] ?: @"-");
+                [strongSelf completeOnQueue:err];
                 return;
             }
 

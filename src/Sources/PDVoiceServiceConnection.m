@@ -93,6 +93,13 @@ static NSDictionary *PDVoiceNormalizeErrorEvent(NSDictionary *event) {
         userInfo[@"stage"] = stage;
     }
 
+    /* helper 的 failWithError: 事件固定带 {"type":"error","error":<说明>,"code":N}。
+     * 旧还原把这个字符串直接丢掉了，实机只能看到一个 code；保留下来落盘。 */
+    id helperMessage = event[@"error"];
+    if ([helperMessage isKindOfClass:[NSString class]] && [(NSString *)helperMessage length] <= 0x100) {
+        userInfo[@"helper"] = helperMessage;
+    }
+
     id domain = event[@"domain"];
     id code = event[@"code"];
     if ([domain isKindOfClass:[NSString class]] &&
@@ -241,14 +248,25 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     }
     PDDiagLog(@"[voice] helper=%@", helper);
 
-    // assetOperation 由 payload 决定；jbroot 是 C++ helper（_Z6jbrootP8NSString）
-    NSString *assetOperation = [payload isKindOfClass:[NSDictionary class]]
-        ? (payload[@"assetOperation"] ?: payload[@"operation"]) : nil;
-    (void)assetOperation;
-
-    NSDictionary *frame = @{ @"command": @(command),
-                             @"payload": [payload isKindOfClass:[NSDictionary class]] ? payload : @{} };
-    NSData *body = [NSJSONSerialization dataWithJSONObject:frame options:0 error:NULL];
+    // 请求帧：[BE32 = 1 + JSON 长度][命令码][JSON]
+    //
+    // 关键协议事实（对 helper -[PDVoiceWorker command:data:] 反汇编核对）：
+    //   · 帧类型字节就是命令码本身（1=start / 2=PCM / 3=finish / 4=asset），
+    //     helper 用它做 dispatch；
+    //   · JSON 载荷是命令参数**本身**，顶层直接是 {"model":…,"traditional":…}
+    //     （asset 则是 operation/url），**没有** {"command":…,"payload":…} 包装。
+    // 旧还原同时写错这两点：type 恒为 1，且把参数包进 payload 字段 →
+    // helper 在顶层找不到 model，走 failWithError code=101 并 exit(1)，
+    // 实机表现就是长按后 HUD 立刻消失、输入框显示「语音输入失败，请重试」。
+    id safePayload = [payload isKindOfClass:[NSDictionary class]] ? payload : @{};
+    NSData *body = nil;
+    if ([NSJSONSerialization isValidJSONObject:safePayload]) {
+        body = [NSJSONSerialization dataWithJSONObject:safePayload options:0 error:NULL];
+    }
+    if (body == nil) {
+        PDDiagLog(@"[voice] startCommand payload 非法 command=%u", (unsigned)command);
+        body = [NSData data];
+    }
     NSUInteger bodyLength = [body length];
 
     int sockets[2] = {-1, -1};
@@ -276,7 +294,7 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     NSMutableData *framed = [NSMutableData data];
     uint32_t frameLen = htonl((uint32_t)bodyLength + 1);
     [framed appendBytes:&frameLen length:sizeof(frameLen)];
-    unsigned char frameType = PDVoiceFrameCommand;
+    unsigned char frameType = (unsigned char)command;
     [framed appendBytes:&frameType length:1];
     if (body) [framed appendData:body];
     dispatch_io_write(channel, 0, dispatch_data_create(framed.bytes, framed.length, ioQueue, ^{}), ioQueue,

@@ -1694,8 +1694,33 @@ static inline double PDClampD(double v, double lo, double hi) {
 // Observed 0x1b0ec（四个域名分支逐条比对）
 - (void)dictationFailed:(NSError *)error {
     // 0x19ce8：先取消听写；CloudVoiceInput 与 VoiceService（helper/协议）都提示
-    PDDiagLog(@"[voice] failed domain=%@ code=%ld", [error domain] ?: @"nil", (long)[error code]);
+    PDDiagLog(@"[voice] failed domain=%@ code=%ld stage=%@ helper=%@",
+              [error domain] ?: @"nil", (long)[error code],
+              error.userInfo[@"stage"] ?: @"-",
+              error.userInfo[@"helper"] ?: @"-");
     [self cancelVoiceInput];
+
+    /* helper 的 NSLog/stderr 已由 spawn 重定向到 Media；失败时把尾部带进 diag，
+     * 下一轮就不必再让用户去 Filza 单独取 .err。 */
+    NSString *errPath = @"/var/mobile/Media/petdfy-voice.err";
+    NSFileHandle *errHandle = [NSFileHandle fileHandleForReadingAtPath:errPath];
+    if (errHandle) {
+        @try {
+            unsigned long long size = [errHandle seekToEndOfFile];
+            unsigned long long tail = size > 512 ? size - 512 : 0;
+            [errHandle seekToFileOffset:tail];
+            NSData *data = [errHandle readDataToEndOfFile];
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (text.length) {
+                text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" | "];
+                PDDiagLog(@"[voice-stderr] %@", text);
+            }
+            [errHandle closeFile];
+        } @catch (NSException *e) {
+            (void)e;
+        }
+    }
+
     BOOL fromVoice = [[error domain] isEqual:@"PetDFY.CloudVoiceInput"]
                   || [[error domain] isEqual:@"PetDFY.VoiceService"];
     NSInteger code = [error code];
