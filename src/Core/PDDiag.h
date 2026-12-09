@@ -54,9 +54,13 @@ static inline void PDDiagLog(NSString *fmt, ...) {
     dispatch_once(&onceTok, ^{ sPrefixAt = [NSMutableDictionary dictionary]; });
     NSString *prefix = msg.length > 14 ? [msg substringToIndex:14] : msg;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    NSNumber *last = sPrefixAt[prefix];
-    if (last && now - last.doubleValue < 2.0) return;
-    sPrefixAt[prefix] = @(now);
+    /* 主线程每秒都在写，voice 队列也会写；NSMutableDictionary 不是线程安全的，
+     * 并发读改写会偶发 SIGSEGV。这里必须加锁（曾与语音 ready 后的崩溃同时段）。 */
+    @synchronized (sPrefixAt) {
+        NSNumber *last = sPrefixAt[prefix];
+        if (last && now - last.doubleValue < 2.0) return;
+        sPrefixAt[prefix] = @(now);
+    }
 
     NSString *line = [NSString stringWithFormat:@"%.0f pid=%d %@\n",
                       now, (int)getpid(), msg];

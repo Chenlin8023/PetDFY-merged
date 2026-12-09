@@ -154,12 +154,15 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
 - (instancetype)init {
     self = [super init];
     if (!self) return nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        _sharedWorkQueue = dispatch_queue_create("petdfy.cloudvoice",
-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-    });
-    _workQueue = _sharedWorkQueue ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    /* 原版 0x22ef4-0x22f1c：事件/命令用静态队列 +0x08，AudioQueue 回调用
+     * 新建的独立队列 +0x10（QOS_CLASS_USER_INTERACTIVE=0x19）。
+     * 两者不能是同一个队列：AudioQueueStart 会在回调队列上排首包，
+     * 若和正在执行 beginCapture 的事件队列重合就是自锁。 */
+    _workQueue = PDVoiceWorkQueue();
+    dispatch_queue_attr_t capAttr =
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                QOS_CLASS_USER_INTERACTIVE, 0);
+    _captureQueue = dispatch_queue_create("com.susudear.petdfy.voice.capture", capAttr);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:self selector:@selector(handleInterruption:)
                    name:AVAudioSessionInterruptionNotification object:nil];
@@ -350,111 +353,128 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
 
 /* 0x23798：只能在 _workQueue 上调用（eventHandler 的 ready 分支） */
 - (void)beginCapture {
-    // 0x21e64：保存原类别 → setCategory:mode:options: → setActive: → AudioQueue 建输入
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    NSString *previousCategory = [[session category] copy];
-    NSString *previousMode = [[session mode] copy];
-    AVAudioSessionCategoryOptions options = [session categoryOptions];
+    PDDiagLog(@"[voice-cap] enter");
 
-    NSError *sessionError = nil;
-    [session setCategory:AVAudioSessionCategoryPlayAndRecord
-                     mode:AVAudioSessionModeMeasurement
-                  options:options
-                    error:&sessionError];
-    [session setActive:YES error:&sessionError];
-    if (sessionError) {
-        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                  code:-1
-                                              userInfo:@{NSLocalizedDescriptionKey:
-                                                         sessionError.localizedDescription ?: @"音频会话启动失败"}];
-        [self setStartError:voiceError];
-        /* startWithLanguage: 早已返回 YES，这里必须自己收尾，否则 HUD 永远停在
-         * 「正在聆听」而没有任何采集（原还原只 setStartError、无人读取）。 */
-        [self completeOnQueue:voiceError];
-        return;
-    }
-    (void)previousCategory; (void)previousMode;
+    void (^failCapture)(NSInteger, NSString *, NSError *) =
+        ^(NSInteger code, NSString *message, NSError *underlying) {
+            NSMutableDictionary *info = [NSMutableDictionary dictionary];
+            info[NSLocalizedDescriptionKey] = message ?: @"录音启动失败";
+            if (underlying) info[NSUnderlyingErrorKey] = underlying;
+            NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
+                                                      code:code
+                                                  userInfo:info];
+            [self setStartError:voiceError];
+            [self completeOnQueue:voiceError];
+        };
 
-    // 采集缓冲：AudioQueue + dispatch 队列
-    AudioStreamBasicDescription format;
-    memset(&format, 0, sizeof(format));
-    format.mSampleRate = 16000.0;
-    format.mFormatID = kAudioFormatLinearPCM;
-    format.mChannelsPerFrame = 1;
-    format.mBitsPerChannel = 16;
-    format.mBytesPerFrame = 2;
-    format.mFramesPerPacket = 1;
-    format.mBytesPerPacket = 2;
-    format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    @try {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        PDDiagLog(@"[voice-cap] session ok");
 
-    typeof(self) weakSelf = self;
-    AudioQueueRef queue = NULL;
-    OSStatus status = AudioQueueNewInputWithDispatchQueue(&queue, &format, 0,
-                                                          _workQueue ?: dispatch_get_main_queue(),
-                                                          ^(AudioQueueRef q, AudioQueueBufferRef buffer,
-                                                            const AudioTimeStamp *ts, UInt32 packets,
-                                                            const AudioStreamPacketDescription *desc) {
-        PDCloudVoiceInput *strongSelf = weakSelf;
-        if (!strongSelf || !strongSelf->_running) return;
-        /* 旧实现只分配新 buffer 再入队、从不把录音数据交给 consumePCM，
-         * 于是 helper 收不到 PCM、转写永远空白。这里改成转发后再复用原 buffer。 */
-        if (buffer && buffer->mAudioData && buffer->mAudioDataByteSize > 0) {
-            NSData *pcm = [NSData dataWithBytes:buffer->mAudioData
-                                         length:buffer->mAudioDataByteSize];
-            dispatch_async(strongSelf->_workQueue ?: dispatch_get_main_queue(), ^{
+        /* 原版 0x237d8-0x23824：类别/mode/options 先存到 +0x78/+0x80/+0x88，
+         * 0x23834 置 +0x44(_sessionChanged)=1，供 stopCapture 还原会话。 */
+        _previousCategory = [[session category] copy];
+        _previousMode = [[session mode] copy];
+        _previousOptions = (NSUInteger)[session categoryOptions];
+
+        NSError *sessionError = nil;
+        /* 原版 0x23854：w4 = 0xd = MixWithOthers|AllowBluetooth|DefaultToSpeaker。
+         * 旧还原传 [session categoryOptions]，SpringBoard 当前类别不同会传入
+         * 不兼容组合，AVAudioSession 可能直接抛异常/断言。 */
+        [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                         mode:AVAudioSessionModeMeasurement
+                      options:(AVAudioSessionCategoryOptions)0x0D
+                        error:&sessionError];
+        PDDiagLog(@"[voice-cap] category err=%@", sessionError ?: @"nil");
+        if (sessionError) {
+            failCapture(PDVoiceErrorSession, @"音频会话配置失败", sessionError);
+            return;
+        }
+
+        sessionError = nil;
+        /* 原版 0x23880：w2 = 1（NotifyOthersOnDeactivation） */
+        [session setActive:YES
+               withOptions:(AVAudioSessionSetActiveOptions)1
+                     error:&sessionError];
+        PDDiagLog(@"[voice-cap] active err=%@", sessionError ?: @"nil");
+        if (sessionError) {
+            failCapture(PDVoiceErrorSession, @"音频会话启动失败", sessionError);
+            return;
+        }
+        _sessionChanged = YES;
+
+        // 采集缓冲：AudioQueue + 独立 capture 队列（原版 +0x10）
+        AudioStreamBasicDescription format;
+        memset(&format, 0, sizeof(format));
+        format.mSampleRate = 16000.0;
+        format.mFormatID = kAudioFormatLinearPCM;
+        format.mChannelsPerFrame = 1;
+        format.mBitsPerChannel = 16;
+        format.mBytesPerFrame = 2;
+        format.mFramesPerPacket = 1;
+        format.mBytesPerPacket = 2;
+        format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+
+        __weak PDCloudVoiceInput *weakSelf = self;
+        AudioQueueRef queue = NULL;
+        dispatch_queue_t callbackQueue = _captureQueue ?: dispatch_get_main_queue();
+        OSStatus status = AudioQueueNewInputWithDispatchQueue(&queue, &format, 0,
+                                                              callbackQueue,
+                                                              ^(AudioQueueRef q, AudioQueueBufferRef buffer,
+                                                                const AudioTimeStamp *ts, UInt32 packets,
+                                                                const AudioStreamPacketDescription *desc) {
+            PDCloudVoiceInput *strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf->_running) return;
+            if (buffer && buffer->mAudioData && buffer->mAudioDataByteSize > 0) {
+                NSData *pcm = [NSData dataWithBytes:buffer->mAudioData
+                                             length:buffer->mAudioDataByteSize];
                 [strongSelf consumePCM:pcm];
-            });
+            }
+            AudioQueueEnqueueBuffer(q, buffer, 0, NULL);
+        });
+        PDDiagLog(@"[voice-cap] newInput status=%d", (int)status);
+        if (status != noErr) {
+            failCapture(PDVoiceErrorAudioQueue, @"AudioQueue 创建失败", nil);
+            return;
         }
-        AudioQueueEnqueueBuffer(q, buffer, 0, NULL);
-    });
-    if (status != noErr) {
-        PDDiagLog(@"[voice] AudioQueueNewInput 失败 status=%d", (int)status);
-        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                  code:(NSInteger)status
-                                              userInfo:@{NSLocalizedDescriptionKey: @"AudioQueue 创建失败"}];
-        [self setStartError:voiceError];
-        [self completeOnQueue:voiceError];
-        return;
-    }
-    _queueRef = queue;
-    _lastAudioAt = PDVoiceNow();
-    _lastSpeechAt = _lastAudioAt;
-    if (_recordedAt <= 0) _recordedAt = _lastAudioAt;
+        _audioQueue = queue;   /* 原版存 +0x20；stopCapture/dealloc 从这里取 */
+        _lastAudioAt = PDVoiceNow();
+        _lastSpeechAt = _lastAudioAt;
+        if (_recordedAt <= 0) _recordedAt = _lastAudioAt;
 
-    /* 预分配 3 个输入缓冲并入队（原版 0x239e0 段的做法），
-     * 回调再按需复用；旧实现每次回调 new 一个 buffer，既不录也漏。 */
-    for (int i = 0; i < kPDVoiceBufferCount; i++) {
-        AudioQueueBufferRef buf = NULL;
-        OSStatus bs = AudioQueueAllocateBuffer(queue, kPDVoiceBufferBytes, &buf);
-        if (bs != noErr) {
-            PDDiagLog(@"[voice] AudioQueueAllocateBuffer[%d] 失败 status=%d", i, (int)bs);
-            break;
+        for (int i = 0; i < kPDVoiceBufferCount; i++) {
+            AudioQueueBufferRef buf = NULL;
+            OSStatus bs = AudioQueueAllocateBuffer(queue, kPDVoiceBufferBytes, &buf);
+            PDDiagLog(@"[voice-cap] alloc[%d] status=%d", i, (int)bs);
+            if (bs != noErr) {
+                failCapture(PDVoiceErrorAudioQueue, @"AudioQueue 缓冲分配失败", nil);
+                return;
+            }
+            AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
         }
-        AudioQueueEnqueueBuffer(queue, buf, 0, NULL);
-    }
-    OSStatus startStatus = AudioQueueStart(queue, NULL);
-    PDDiagLog(@"[voice] capture start status=%d", (int)startStatus);
-    if (startStatus != noErr) {
-        NSError *voiceError = [NSError errorWithDomain:@"PetDFY.CloudVoiceInput"
-                                                  code:(NSInteger)startStatus
-                                              userInfo:@{NSLocalizedDescriptionKey: @"录音启动失败"}];
-        [self setStartError:voiceError];
-        [self completeOnQueue:voiceError];
-        return;
-    }
-    _captureStarted = YES;
 
-    // 定时看门狗
-    dispatch_source_t watchdog = dispatch_source_create(&_dispatch_source_type_timer, 0, 0,
-                                                        _workQueue ?: dispatch_get_main_queue());
-    if (watchdog) {
-        dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC),
-                                  DISPATCH_TIME_FOREVER, 100 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(watchdog, ^{ });
-        dispatch_resume(watchdog);
+        OSStatus startStatus = AudioQueueStart(queue, NULL);
+        PDDiagLog(@"[voice-cap] start status=%d", (int)startStatus);
+        if (startStatus != noErr) {
+            failCapture(PDVoiceErrorAudioQueue, @"录音启动失败", nil);
+            return;
+        }
+        _captureStarted = YES;
+
+        // 定时看门狗
+        dispatch_source_t watchdog = dispatch_source_create(&_dispatch_source_type_timer, 0, 0,
+                                                            callbackQueue);
+        if (watchdog) {
+            dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC),
+                                      DISPATCH_TIME_FOREVER, 100 * NSEC_PER_MSEC);
+            dispatch_source_set_event_handler(watchdog, ^{ });
+            dispatch_resume(watchdog);
+        }
+        [self setActive:YES];
+    } @catch (NSException *e) {
+        PDDiagLog(@"[voice-cap] exception name=%@ reason=%@", e.name ?: @"?", e.reason ?: @"?");
+        failCapture(PDVoiceErrorSession, @"音频会话异常", nil);
     }
-    dispatch_async(dispatch_get_main_queue(), ^{ });
-    [self setActive:YES];
 }
 
 
