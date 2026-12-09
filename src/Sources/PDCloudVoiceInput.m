@@ -14,6 +14,10 @@
 #import <AVFoundation/AVFoundation.h>
 
 #include <stdatomic.h>
+#include <execinfo.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #pragma mark - 常量
 
@@ -76,6 +80,56 @@ enum {
 /* 0x23e58：单调时钟。二进制内联成 [[NSProcessInfo processInfo] systemUptime] */
 static double PDVoiceNow(void) {
     return [[NSProcessInfo processInfo] systemUptime];
+}
+
+#pragma mark - 崩溃落盘（调试期）
+
+/* 调试期把崩溃信号与返回地址写进 Media，SpringBoard 重启后还能读。
+ * 只用于定位；处理完会恢复默认信号并重新 raise，不影响系统崩溃处理。 */
+static void PDVoiceWriteCrashFrames(const char *tag, int sig) {
+    int fd = open("/var/mobile/Media/petdfy-voice-crash.txt",
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    char head[96];
+    int n = snprintf(head, sizeof(head), "\n=== %s sig=%d pid=%d ===\n",
+                     tag, sig, (int)getpid());
+    if (n > 0) write(fd, head, (size_t)n);
+    void *frames[64];
+    int count = backtrace(frames, 64);
+    for (int i = 0; i < count; i++) {
+        char line[32];
+        int m = snprintf(line, sizeof(line), "%p\n", frames[i]);
+        if (m > 0) write(fd, line, (size_t)m);
+    }
+    close(fd);
+}
+
+static void PDVoiceSignalHandler(int sig) {
+    PDVoiceWriteCrashFrames("signal", sig);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void PDVoiceExceptionHandler(NSException *e) {
+    int fd = open("/var/mobile/Media/petdfy-voice-crash.txt",
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    NSString *text = [NSString stringWithFormat:@"\n=== exception %@: %@\n%@\n",
+                      e.name ?: @"?", e.reason ?: @"?", [e callStackSymbols]];
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 0) write(fd, data.bytes, data.length);
+    close(fd);
+}
+
+static void PDVoiceInstallCrashHandler(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSSetUncaughtExceptionHandler(&PDVoiceExceptionHandler);
+        int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP };
+        for (unsigned i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+            signal(sigs[i], PDVoiceSignalHandler);
+        }
+    });
 }
 
 /*
@@ -188,6 +242,7 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
     if (![NSThread isMainThread]) {
         return NO;
     }
+    PDVoiceInstallCrashHandler();
     if (self.isActive) {
         return NO;
     }
@@ -426,9 +481,17 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
         format.mBytesPerPacket = 2;
         format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
 
+        /* 回调队列绝不能用 main：beginCapture 在主队列执行时，AudioQueue
+         * 内部若 dispatch_sync 回 main 就是自锁。为空则当场补建。 */
+        if (!_captureQueue) {
+            dispatch_queue_attr_t capAttr =
+                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                        QOS_CLASS_USER_INTERACTIVE, 0);
+            _captureQueue = dispatch_queue_create("com.susudear.petdfy.voice.capture", capAttr);
+        }
         AudioQueueRef queue = NULL;
-        dispatch_queue_t callbackQueue = _captureQueue ?: dispatch_get_main_queue();
-        PDDiagLog(@"[voice-cap] callBegin queue=%@ mainThread=%d",
+        dispatch_queue_t callbackQueue = _captureQueue;
+        PDDiagLog(@"[voice-q] call q=%p main=%d",
                   callbackQueue, (int)[NSThread isMainThread]);
         /* 原版回调块强捕获 self（块 +0x20 = self）；这里照做，避免 weak 表
          * 在 AudioQueue 回调线程上参与首次访问。 */
@@ -438,7 +501,7 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
                                                               ^(AudioQueueRef q, AudioQueueBufferRef buffer,
                                                                 const AudioTimeStamp *ts, UInt32 packets,
                                                                 const AudioStreamPacketDescription *desc) {
-            PDDiagLog(@"[voice-cap] cb bytes=%u",
+            PDDiagLog(@"[voice-q] cb bytes=%u",
                       (unsigned)(buffer ? buffer->mAudioDataByteSize : 0));
             if (!callbackSelf->_running) return;
             if (buffer && buffer->mAudioData && buffer->mAudioDataByteSize > 0) {
@@ -476,8 +539,9 @@ static dispatch_queue_t PDVoiceWorkQueue(void) {
             return;
         }
         _captureStarted = YES;
-        PDDiagLog(@"[voice-cap] started active=%d", (int)_active);
+        PDDiagLog(@"[voice-q] started active=%d", (int)_active);
         [self setActive:YES];
+        PDDiagLog(@"[voice-q] beginReturn");
     } @catch (NSException *e) {
         PDDiagLog(@"[voice-cap] exception name=%@ reason=%@", e.name ?: @"?", e.reason ?: @"?");
         failCapture(PDVoiceErrorSession, @"音频会话异常", nil);
