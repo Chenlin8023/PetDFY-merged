@@ -529,6 +529,41 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 4. 短按（1 秒内松手）应安静结束。
 5. 若还有异常：`/var/mobile/Media/petdfy-voice-crash.txt` 会继续记录新的线程/异常。
 
+## build-97：提前采集 + 积压补发 + 逐字越界修复（2026-12-09）
+
+### 实机证据（diag(18) + 崩溃文件，build-94）
+- **语音链路首次整体跑通**：`[voice-q] call → started → beginReturn → cb bytes=3200 → [voice] 收到首批 PCM`，随后 `[voice-event] type=partial`、`[voice] complete … transcriptLen=5`，final 回填输入框。通知 selector 的崩溃根因已确认修复。
+- 遗留问题 1：识别从长按后约 2 秒才开始，开头语音丢失。原因：`beginCapture` 只由 helper 的 `ready` 触发，而 ready 要等 WeType WebSocket 握手。
+- 遗留问题 2：多次语音后进安全模式。崩溃文件新增：
+  ```
+  NSInvalidArgumentException: The index N is invalid
+  Foundation … __NSFireTimer → PetDFY.dylib（PDVoiceTextReveal 附近）
+  ```
+  根因：ASR partial 会修订/缩短文本，`PDVoiceTextReveal` 的 `_displayedText` 可能比新 `_targetText` 长；逐字定时器用 `rangeOfComposedCharacterSequenceAtIndex:_displayedText.length` 取边界 → 越界抛异常（主线程，→ safe mode）。
+
+### 修复（提交 `3956c1c` + `e8b968b`）
+- **提前采集**：`startWithLanguage` 发出 start 命令后立刻在主队列 `beginCapture`，不再等 ready。
+- **积压补发**：`consumePCM` 在 `!_service.ready` 时把 PCM 存入 `_pendingPCM`（上限 512KB）；ready 事件到达后按 **3200B 分片**补发（helper 单帧上限 6400B）。
+- **顺序保证**：所有 PCM 的补发/直发统一 dispatch 到 `_workQueue`，与 ready 事件同队列串行，保证积压先于实时音频、不会乱序。
+- **未就绪收尾**：`finishOnQueue` 在 `_captureStarted==NO || !_service.ready` 时按取消处理（不往未就绪连接发 finish、不弹失败提示）。
+- **逐字越界修复**：`PDVoiceTextReveal` 的 `advanceAtTime:` 把 index/correction 夹到 `_targetText.length`；`updateText:` 的 `substringToIndex:end` 也做上限夹取。
+- `cleanupOnQueue` 清空 `_pendingPCM`。
+
+### 构建
+- 中间编号：build 95 主动取消、build 96 为重复 dispatch 取消，无交付产物；最终 build 97。
+- CI：run `48317378978` / build `97`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48317378978>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`
+  （原名 `com.ojbkclub.petdfy_0.1.9-merge2+build.97_iphoneos-arm64e.deb`）
+- SHA-256：`d924b1b391021f07290d8642bff273c005817e3f11f5d9b803f0b8a9cad098d6`
+- dylib arm64e UUID：`11673dcb-35b0-35b3-80f8-01e7f2d56349`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.97_iphoneos-arm64e.deb`，SHA-256 `503eec6c4482e04165fc54316b9101d9cdc66a0ba77bb1b2c351bc847e507f04`（不含本轮源码修复）。
+
+### 实机验收点
+1. 长按后**立刻**说话，开头 1–2 秒的字也应进入识别结果（日志出现 `[voice] ready 补发积压 PCM bytes=…`）。
+2. 连续多次长按/说话，不再进安全模式；`petdfy-voice-crash.txt` 不应新增 `The index N is invalid`。
+3. 松手后 `[voice] complete … transcriptLen>0`，final 回填输入框。
+4. 若仍有异常，回传 `[voice-q]` 最后几行 + 崩溃文件新增段。
+
 ## 新会话接手顺序
 
 ```text
