@@ -463,6 +463,31 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 4. 若 `cb` 出现但 PCM 日志没有 → 崩在回调体（NSData/consumePCM），按最后一行继续收窄。
 5. 短按（1 秒内松手）应安静结束，不再弹「语音输入失败」。
 
+## build-93：非主队列回调保证 + 崩溃 backtrace 落盘（2026-12-09）
+
+### 实机证据（diag(16)，build-92）
+- 长按仍走到 `newInput status=0 → alloc[0] status=0 → start status=0`，随后约 7 秒 SpringBoard 重启；无 `[voice-cap] cb`。
+- **探针被限流吞掉**：`[voice-cap] started` 与 `start status` 前 14 字符相同；`callBegin` 与 `category` 相同。所以无法判断 beginCapture 是否返回、回调队列是什么。
+- 短按（1 秒内松手）已按预期安静结束：`[voice] 未开始采集即收尾，按取消处理` + `complete err=nil`，不再弹「语音输入失败」（build-92 的 UX 修复确认有效）。
+
+### 修复（提交 `b5304b3`）
+- 所有新探针改用不冲突前缀 `[voice-q] call / started / beginReturn / cb bytes`。
+- **AudioQueue 回调队列绝不再回退主队列**：`_captureQueue` 为空则当场创建；`beginCapture` 现在在主队列执行，若回调队列也是 main，AudioQueue 内部一旦 `dispatch_sync` 回 main 就会自锁。
+- 新增调试期崩溃落盘：`SIGSEGV/SIGBUS/SIGABRT/SIGILL/SIGFPE/SIGTRAP` + `NSSetUncaughtExceptionHandler`，把信号/返回地址/异常调用栈追加到 `/var/mobile/Media/petdfy-voice-crash.txt`，然后恢复默认处理并 re-raise（不改变系统崩溃行为）。
+
+### 构建
+- CI：run `48299190486` / build `93`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48299190486>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/petdfy-b93/com.ojbkclub.petdfy_0.1.9-merge2+build.93_iphoneos-arm64e.deb`
+- SHA-256：`18d71994a28b51aa529826708da5a0a60f05303c94f82cf51089fae58d8fb121`
+- dylib arm64e UUID：`41cc2cf0-e794-39ea-896d-796066eb521c`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.93_iphoneos-arm64e.deb`，SHA-256 `571fdb733b449f68ea9826734f10f538029e15c4bc95e59d4fe37a153a627114`（不含本轮源码修复）。
+
+### 实机验收点
+1. 长按一次，diag 里看 `[voice-q] call q=… main=1`、`[voice-q] started`、`[voice-q] beginReturn`、`[voice-q] cb bytes=…` 四行分别停在哪。
+2. 若又进安全模式：用 Filza 取 **`/var/mobile/Media/petdfy-voice-crash.txt`**，里面有信号编号和崩溃线程的返回地址；配合 `[voice-q]` 最后一行即可定位到具体库/线程。
+3. 若 `cb bytes` 出现：说明音频回调已跑，下一轮看 `[voice] 收到首批 PCM` 与 helper 的 partial。
+4. 短按应保持安静结束。
+
 ## 新会话接手顺序
 
 ```text
