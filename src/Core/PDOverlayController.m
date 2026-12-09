@@ -477,8 +477,23 @@ static BOOL PDInstallCombinedArchive(void) {
     }
     if (!_keyboardMonitor) {
         _keyboardMonitor = [PDKeyboardMonitor new];
+        /* 键盘状态变化（弹出/收起）时立即重排桌宠；否则只能等 1 秒轮询，
+         * 甚至因为从未 start 而永远读到 visible=NO。 */
+        _keyboardMonitor.changeHandler = ^{
+            PDOverlayController *s = PDOverlayShared();
+            if (s) [s layoutPet];
+        };
     }
-    [_keyboardMonitor refresh];
+    [_keyboardMonitor start];
+    /* PDKeyboardMonitor 的私有 arbiter hook 在本还原版里是空的，状态永远不会变。
+     * 直接用 UIKit 键盘通知更新它，桌宠才能实时避让键盘。 */
+    NSNotificationCenter *kbdCenter = [NSNotificationCenter defaultCenter];
+    [kbdCenter addObserver:self selector:@selector(pdKeyboardWillChange:)
+                       name:UIKeyboardWillShowNotification object:nil];
+    [kbdCenter addObserver:self selector:@selector(pdKeyboardWillChange:)
+                       name:UIKeyboardWillChangeFrameNotification object:nil];
+    [kbdCenter addObserver:self selector:@selector(pdKeyboardWillHide:)
+                       name:UIKeyboardWillHideNotification object:nil];
 
     // 5) 定时器：每秒检查可见性与布局
     if (!_monitor) {
@@ -811,6 +826,29 @@ static BOOL PDInstallCombinedArchive(void) {
 
 /// 786 条指令。布局桌宠（最大的方法）。
 /// 反汇编：isPaused → isHidden → root → root → root → safeAreaInsets
+#pragma mark - 键盘状态（UIKit 通知）
+
+- (void)pdKeyboardWillChange:(NSNotification *)note {
+    if (!_keyboardMonitor) return;
+    CGRect frame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect inWindow = _window ? [_window convertRect:frame fromWindow:nil] : frame;
+    CGFloat winH = _window ? CGRectGetHeight(_window.bounds) : 0.0;
+    CGFloat winW = _window ? CGRectGetWidth(_window.bounds) : 0.0;
+    CGFloat h = CGRectGetHeight(inWindow);
+    if (h <= 1.0) h = CGRectGetHeight(frame);
+    /* 悬浮键盘宽度不到半屏，不把桌宠顶上去；只处理贴底的全宽键盘。 */
+    if (winW > 1.0 && CGRectGetWidth(inWindow) < winW * 0.5) h = 0.0;
+    if (winH > 1.0 && h > winH) h = 0.0;
+    PDKeyboardState st = { (BOOL)(h > 1.0), (double)h, 0 };
+    [_keyboardMonitor acceptState:st];
+}
+
+- (void)pdKeyboardWillHide:(NSNotification *)note {
+    if (!_keyboardMonitor) return;
+    PDKeyboardState st = { NO, 0.0, 0 };
+    [_keyboardMonitor acceptState:st];
+}
+
 - (void)layoutPet {
     if (!_pet || !_window || !_preferences) return;
 
@@ -851,12 +889,18 @@ static BOOL PDInstallCombinedArchive(void) {
     if (safe.bottom > _lastSafeTop) _lastSafeTop = safe.bottom;
     y -= safe.bottom;
 
-    // 4) 键盘避让
-    if (_preferences.keyboardAvoidanceEnabled && _keyboardMonitor.state.visible) {
-        y -= _preferences.keyboardAvoidanceExtra;
-        _lastAvoidingKeyboard = YES;
-    } else {
-        _lastAvoidingKeyboard = NO;
+    // 4) 键盘避让：把桌宠整体抬到键盘上沿，而不是只减一个固定偏移
+    BOOL avoiding = _preferences.keyboardAvoidanceEnabled && _keyboardMonitor.state.visible;
+    double kbH = avoiding ? _keyboardMonitor.state.height : 0.0;
+    double kbTop = (kbH > 1.0 && kbH < win.height) ? (win.height - kbH) : 0.0;
+    double kbExtra = _preferences.keyboardAvoidanceExtra;
+    _lastAvoidingKeyboard = avoiding;
+    if (avoiding) {
+        if (kbTop > safe.top + 40.0) {
+            y = MIN(y, kbTop - kbExtra - baseH);
+        } else {
+            y -= kbExtra;
+        }
     }
 
     CGRect f = CGRectMake(x, y, baseW, baseH);
@@ -868,6 +912,10 @@ static BOOL PDInstallCombinedArchive(void) {
         sPDPetCenter = CGPointMake(cx, cy);
         f.origin.x = cx - half;
         f.origin.y = cy - half;
+    }
+    if (avoiding && kbTop > safe.top + 40.0) {
+        f.origin.y = MAX(safe.top + 4.0,
+                         MIN(f.origin.y, kbTop - kbExtra - baseH));
     }
     if (!CGRectEqualToRect(_pet.frame, f)) {
         _pet.frame = f;

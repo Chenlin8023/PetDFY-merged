@@ -347,6 +347,7 @@ static NSArray *PDAIRepairToolCallMessages(NSArray *messages) {
 
 static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
     NSMutableArray *messages = [NSMutableArray array];
+    NSMutableArray *toolImages = [NSMutableArray array];
     if ([history isKindOfClass:[NSArray class]]) {
         for (id item in (NSArray *)history) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
@@ -371,7 +372,11 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
 
             id images = ((NSDictionary *)item)[@"images"];
             BOOL hasImages = [images isKindOfClass:[NSArray class]] && [(NSArray *)images count] > 0;
-            if (hasImages && [role isEqualToString:@"user"]) {
+            if (hasImages && [role isEqualToString:@"tool"]) {
+                /* 截图等工具结果：tool 消息只能放文本，图片统一收集，稍后作为
+                 * 一条用户图片消息附加，模型才真正“看得到”截图。 */
+                [toolImages addObjectsFromArray:images];
+            } else if (hasImages && [role isEqualToString:@"user"]) {
                 NSString *body = [content isKindOfClass:[NSString class]] ? content : @"";
                 NSArray *parts = PDAIImageContentParts(body, images);
                 if (parts) message[@"content"] = parts;
@@ -386,6 +391,12 @@ static NSArray *PDAIMessagesFromHistory(id history, NSString *prompt) {
             if (message[@"content"] || message[@"tool_calls"] || message[@"tool_call_id"]) {
                 [messages addObject:message];
             }
+        }
+    }
+    if (toolImages.count) {
+        NSArray *parts = PDAIImageContentParts(@"[以下是工具返回的截图]", toolImages);
+        if (parts) {
+            [messages addObject:@{ @"role": @"user", @"content": parts }];
         }
     }
     if ([prompt isKindOfClass:[NSString class]] && [(NSString *)prompt length]) {

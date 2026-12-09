@@ -47,6 +47,7 @@
     PDComposerTextView * _composer;
     UIButton * _sendButton;
     UIButton * _photoButton;    /* [Chenlin8023] 相册选图按钮 */
+    UIButton * _micButton;      /* [Chenlin8023] 语音输入按钮 */
     UIButton * _closeButton;
     UIScrollView * _replyScroll;
     UILabel * _replyLabel;
@@ -96,6 +97,7 @@
 @property (nonatomic, strong) CAShapeLayer * inputOutline;
 @property (nonatomic, strong) UIButton * sendButton;
 @property (nonatomic, strong) UIButton * photoButton;
+@property (nonatomic, strong) UIButton * micButton;
 @property (nonatomic, strong) UIButton * closeButton;
 @property (nonatomic, strong) UIScrollView * replyScroll;
 @property (nonatomic, strong) UILabel * replyLabel;

@@ -197,6 +197,12 @@ static CALayer *PDDotLayer(id dot);
     [self.photoButton setAccessibilityLabel:PDLocalizedString(@"从相册选择图片")];
     [self.inputFrame addSubview:self.photoButton];
 
+    /* [Chenlin8023] 录音按钮：和相机并排放在输入框底部，点一下开始/结束语音输入，
+     * 不再要求长按桌宠。 */
+    self.micButton = [self button:@"🎙" action:@selector(micPressed:)];
+    [self.micButton setAccessibilityLabel:PDLocalizedString(@"开始语音输入")];
+    [self.inputFrame addSubview:self.micButton];
+
     self.closeButton = [self button:@"×" action:@selector(hideComposer)];
     [self.closeButton setAccessibilityLabel:PDLocalizedString(@"关闭输入框")];
     [self.inputBubble addSubview:self.closeButton];
@@ -360,11 +366,14 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     ay = MIN(ay, [[self view] bounds].size.height);
 
     // 可用底边：锚点往上让 8；键盘弹出且与视图相交时再压到键盘顶
+    CGFloat viewH = [[self view] bounds].size.height;
+    CGFloat safeTop = [[self view] safeAreaInsets].top;
     CGFloat avail = ay - 8 * unit;
     if ([[self composer] isFirstResponder]) {
-        CGFloat saved = avail;
-        if (CGRectIntersectsRect([[self view] bounds], [self keyboardFrame])) {
-            avail = MIN(saved, CGRectGetMinY([self keyboardFrame]) - 8 * unit);
+        CGFloat kbH = CGRectGetHeight([self keyboardFrame]);
+        CGFloat kbTop = (kbH > 1.0 && kbH < viewH) ? (viewH - kbH) : 0.0;
+        if (kbTop > safeTop + 40.0) {
+            avail = MIN(avail, kbTop - 8 * unit);
         }
     }
 
@@ -619,8 +628,9 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
      * 实际换行更早 → 算出的高度偏小 → 第一行被裁、要到第三行才撑开气泡。 */
     BOOL accept = [PDAIPreference(@"AIAcceptImages", @YES) boolValue];
     CGFloat photoW = accept ? unit * 26.0 : 0;
+    CGFloat micW = unit * 26.0;
     CGFloat textW = width - unit * 60.0;                  // 发送按钮占位（与原版一致）
-    CGFloat usableW = MAX(unit * 24.0, textW - photoW - unit * 16.0);
+    CGFloat usableW = MAX(unit * 24.0, textW - photoW - micW - unit * 16.0);
 
     CGFloat lineH = _composer.font.lineHeight;
     CGFloat scaledLineH = lineH * unit;
@@ -644,8 +654,8 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     _composer.textContainerInset = UIEdgeInsetsMake(unit * 6.0, unit * 8.0,
                                                     unit * 6.0, unit * 8.0);
     _composer.textContainer.lineFragmentPadding = 0;
-    _composer.frame = CGRectMake(unit * 10.0 + photoW, unit * 3.0,
-                                 MAX(0.0, textW - photoW), composerH - unit * 6.0);
+    _composer.frame = CGRectMake(unit * 10.0 + photoW + micW, unit * 3.0,
+                                 MAX(0.0, textW - photoW - micW), composerH - unit * 6.0);
     [_composer setScrollEnabled:(measured.size.height > scaledLineH * 6.0)];
 
     [[self sendButton] setFrame:CGRectMake(width - unit * 47.0,
@@ -669,6 +679,10 @@ static NSAttributedString *PDAttributedLine(NSString *text, UIFont *font, UIColo
     [_photoButton setHidden:(photoW <= 0)];
     [_photoButton setFrame:CGRectMake(unit * 4.0, composerH - unit * 30.0,
                                       photoW, unit * 26.0)];
+    [_micButton setHidden:NO];
+    [_micButton setFrame:CGRectMake(unit * 4.0 + photoW + unit * 2.0,
+                                    composerH - unit * 30.0,
+                                    micW, unit * 26.0)];
 
     return composerH;
 }
@@ -1103,17 +1117,16 @@ static inline double PDClampD(double v, double lo, double hi) {
     }
     if ([self pendingDictation]) return;
 
-    /* 语音输入：只展示输入气泡，不把键盘拉起来。
-     * showComposer 里的 becomeFirstResponder 是异步块，同步 resign 会先执行、
-     * 随后键盘又被拉起 → 实机看起来像「长按进入打字模式」。用标志位让
-     * showComposer 本轮直接跳过聚焦即可，不依赖两次异步块的先后。 */
-    self.voiceFocusSuppressed = YES;
-    [self showComposer];
-    self.voiceFocusSuppressed = NO;
-    if (![[self inputFrame] isHidden]) {
-        [self stopSpeech];
+    /* 输入框里的录音按钮点击时，输入框很可能已经打开且已有草稿；
+     * 这时不能再走 showComposer（会把已输入文字清空），直接在当前输入框里录音。
+     * 长按桌宠从关闭状态启动时才需要 showComposer。 */
+    BOOL composerOpen = ![[self inputBubble] isHidden] && ![[self inputFrame] isHidden];
+    if (!composerOpen) {
+        self.voiceFocusSuppressed = YES;
+        [self showComposer];
+        self.voiceFocusSuppressed = NO;
     }
-
+    [self stopSpeech];
     [self.composer resignFirstResponder];
 
     NSRange sel = [self.composer selectedRange];
@@ -1407,8 +1420,19 @@ static inline double PDClampD(double v, double lo, double hi) {
 - (void)keyboardChanged:(NSNotification *)note {
     NSValue *value = note.userInfo[UIKeyboardFrameEndUserInfoKey];
     CGRect frame = value.CGRectValue;
+    CGFloat viewH = 0.0;
     if (self.isViewLoaded) {
         frame = [self.view convertRect:frame fromView:nil];
+        viewH = CGRectGetHeight([[self view] bounds]);
+    }
+    /* 键盘通知的 rect 偶尔以屏幕/窗口为基准，转换后 origin.y 会变成 0 或负数，
+     * 直接把气泡顶到屏幕顶部（实机反馈）。这里只信任高度，统一从屏幕底部
+     * 反推键盘上沿。 */
+    if (viewH > 1.0) {
+        CGFloat h = CGRectGetHeight(frame);
+        if (h > 1.0 && h < viewH) {
+            frame = CGRectMake(0, viewH - h, CGRectGetWidth([[self view] bounds]), h);
+        }
     }
     _keyboardFrame = frame;
     [self.view setNeedsLayout];
@@ -2081,9 +2105,12 @@ static inline double PDClampD(double v, double lo, double hi) {
     CGFloat bottom = MIN(anchor.y, [[self view] bounds].size.height) - unit * 8.0;
 
     if ([[self composer] isFirstResponder]) {
-        CGRect keyboard = [self keyboardFrame];
-        if (CGRectIntersectsRect([[self view] bounds], keyboard)) {
-            bottom = MIN(bottom, CGRectGetMinY(keyboard) - unit * 8.0);
+        CGFloat viewH = [[self view] bounds].size.height;
+        CGFloat safeTop = [[self view] safeAreaInsets].top;
+        CGFloat kbH = CGRectGetHeight([self keyboardFrame]);
+        CGFloat kbTop = (kbH > 1.0 && kbH < viewH) ? (viewH - kbH) : 0.0;
+        if (kbTop > safeTop + 40.0) {
+            bottom = MIN(bottom, kbTop - unit * 8.0);
         }
     }
 
@@ -2217,7 +2244,17 @@ static NSData *PDNormalizeImageForSend(UIImage *image) {
     [self refreshImages];
 }
 
-#pragma mark - [Chenlin8023] 相册选图
+#pragma mark - [Chenlin8023] 相册选图 / 语音按钮
+
+/// 输入框里的录音按钮：点一下开始，录音中点一下结束。
+- (void)micPressed:(UIButton *)button {
+    (void)button;
+    if ([[self dictation] isActive] || [self pendingDictation]) {
+        [self endVoiceInput];
+        return;
+    }
+    [self startVoiceInput];
+}
 
 /// 从相册选图（PHPicker，进程外选择器，不申请相册权限、不读屏幕）。
 /// 与设备操控的截图工具完全无关：只是把图片挂进待发送容器随消息发出。

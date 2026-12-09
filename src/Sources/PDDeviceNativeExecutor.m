@@ -436,20 +436,44 @@ static BOOL PDToolNeedsExclusiveAX(NSString *tool) {
 /// 246 指令。MCP image content：content[0] = { type:"image", data, mimeType, _meta:{width,height,coordinate_space:"points"} }
 - (id)executeScreenshot:(NSString *)tool args:(NSDictionary *)args {
     BOOL debug = [args isKindOfClass:[NSDictionary class]] ? [args[@"debug"] boolValue] : NO;
+    (void)debug;
     NSDictionary *payload = [self takeDeviceScreenshotPayload];
-    NSData *data = payload[@"data"];
-    NSString *mimeType = payload[@"mimeType"];
-    if (mimeType.length == 0) { mimeType = @"png"; }
-    if (![data isKindOfClass:[NSData class]]) {
+    if (![payload isKindOfClass:[NSDictionary class]]) {
         return [self mcpError:nil code:(NSInteger)-32603 message:@"截屏失败"];
     }
-    id placeholder = [NSNull null];     // 二进制在 debug=false 时用 NSNull 占位
-    (void)placeholder;
-    NSDictionary *content = [self sanitizeScreenshotContent:@{ @"data": data,
-                                                               @"mimeType": mimeType ?: @"image/png" }
-                                                       debug:debug];
-    return [self mcpSuccess:nil text:@"screenshot" isError:NO];
-    (void)content;
+
+    /* PDNative_ScreenManager 的 payload 里 data 是 **base64 字符串**
+     * （payloadWithData: 已编码），旧实现却要求 NSData，导致每次截图都返回
+     * “截屏失败”，模型只能拿到错误文本。这里两种类型都接受。 */
+    id rawData = payload[@"data"];
+    NSString *b64 = nil;
+    if ([rawData isKindOfClass:[NSData class]]) {
+        b64 = [(NSData *)rawData base64EncodedStringWithOptions:0];
+    } else if ([rawData isKindOfClass:[NSString class]]) {
+        b64 = (NSString *)rawData;
+    }
+    if (![b64 isKindOfClass:[NSString class]] || b64.length == 0) {
+        return [self mcpError:nil code:(NSInteger)-32603 message:@"截屏失败"];
+    }
+
+    NSString *mime = payload[@"mimeType"];
+    if (![mime isKindOfClass:[NSString class]] || mime.length == 0) {
+        mime = @"image/jpeg";
+    }
+    NSDictionary *structured = @{
+        @"mimeType": mime,
+        @"width": payload[@"width"] ?: @(0),
+        @"height": payload[@"height"] ?: @(0),
+        @"source": payload[@"source"] ?: @"unknown",
+    };
+    NSMutableDictionary *response =
+        [[self mcpSuccess:nil text:@"screenshot" structuredContent:structured isError:NO] mutableCopy];
+    NSMutableDictionary *result = [response[@"result"] mutableCopy];
+    /* 私有交接键：PDChatService 会把它取出来作为图片附加到下一轮模型输入，
+     * 序列化工具回执前会移除，避免把几百 KB base64 塞进 tool content。 */
+    result[@"_screenshot"] = @{ @"data": b64, @"mimeType": mime };
+    response[@"result"] = [result copy];
+    return [response copy];
 }
 
 

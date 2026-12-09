@@ -626,6 +626,26 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
     if ([callId isKindOfClass:[NSString class]]) rec[@"tool_call_id"] = callId;
 
     NSDictionary *sourceReceipt = [receipt isKindOfClass:[NSDictionary class]] ? receipt : @{};
+
+    /* 截图工具在 MCP result 里用私有键 _screenshot 交接 base64。这里把图片挂到
+     * 工具消息的 images 上（PDAIMessagesFromHistory 下一轮会作为用户图片发给
+     * 模型），同时从 tool content 里移除，避免几百 KB base64 占满上下文。 */
+    id mcpResult = sourceReceipt[@"result"];
+    if ([mcpResult isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *shot = ((NSDictionary *)mcpResult)[@"_screenshot"];
+        if ([shot isKindOfClass:[NSDictionary class]]) {
+            NSString *b64 = shot[@"data"];
+            if ([b64 isKindOfClass:[NSString class]] && b64.length) {
+                NSData *img = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+                if (img.length) rec[@"images"] = @[img];
+            }
+            NSMutableDictionary *mcpCopy = [(NSDictionary *)mcpResult mutableCopy];
+            [mcpCopy removeObjectForKey:@"_screenshot"];
+            NSMutableDictionary *receiptCopy = [sourceReceipt mutableCopy];
+            receiptCopy[@"result"] = [mcpCopy copy];
+            sourceReceipt = [receiptCopy copy];
+        }
+    }
     id function = call[@"function"];
     NSString *toolName = [function isKindOfClass:[NSDictionary class]]
         && [function[@"name"] isKindOfClass:[NSString class]] ? function[@"name"] : @"unknown";
