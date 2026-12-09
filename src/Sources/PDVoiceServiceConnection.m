@@ -294,8 +294,8 @@ static void PDVoiceEmit(PDVoiceServiceConnection *self, NSDictionary *event) {
     posix_spawn_file_actions_addopen(&actions, 2,
         [voiceErrPath fileSystemRepresentation],
         O_WRONLY | O_CREAT | O_APPEND, 0644);
-    posix_spawn_file_actions_addchdir_np(&actions,
-        [[helper stringByDeletingLastPathComponent] fileSystemRepresentation]);
+    /* 注：posix_spawn_file_actions_addchdir_np 在 iOS SDK 里 unavailable，
+     * 不能切工作目录；helper 用 argv[0] 绝对路径定位自身资源即可。 */
     posix_spawn_file_actions_addclose(&actions, sockets[0]);
     posix_spawn_file_actions_addclose(&actions, sockets[1]);
     posix_spawnattr_t attrs;
