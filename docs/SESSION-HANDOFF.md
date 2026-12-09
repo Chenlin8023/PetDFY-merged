@@ -492,6 +492,43 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 > `current/` = 最新待验证包（`PetDFY-source-latest.deb`），`archive/` = build 88–92 与 legacy（76–87），
 > `README.md` 内有每版 SHA/run/说明。旧的 `_scratch/petdfy-b8x/` 路径已不存在，别按旧路径找。
 
+## build-94：通知 selector 修正（真正的崩溃根因）（2026-12-09）
+
+### 实机证据（diag(17) + `/var/mobile/Media/petdfy-voice-crash.txt`，build-93）
+- 长按日志：`[voice-q] call q=… main=1` → `newInput=0` → `alloc[0]=0` → `start=0` → `started` → `beginReturn`，全部走完，随后 SpringBoard 重启。
+- 崩溃文件（build-93 的调试信号处理器成功落盘）：
+  ```
+  NSInvalidArgumentException: -[PDCloudVoiceInput handleRouteChange:]: unrecognized selector sent to instance
+  ... _CFXNotificationPost ... AudioSession ... _dispatch_main_queue_callback_4CF ...
+  === signal sig=6 (SIGABRT) ===
+  ```
+- **根因**：`PDCloudVoiceInput init` 注册通知时写的是
+  `handleInterruption:` / `handleRouteChange:` / `handleMediaServicesReset:`，
+  但类里实现的是 `interrupted:` / `routeChanged:` / `mediaReset:`。
+  一开录音，AudioSession 就在主队列发路由变化通知，通知中心向对象发送不存在的方法 → 未捕获异常 → SIGABRT。
+  这也解释了为什么之前每次都在 `AudioQueueStart` 之后（且 beginCapture 已正常返回）才重启——不是音频 HAL 问题。
+
+### 修复（提交 `82e463d`）
+- `PDCloudVoiceInput.m` 三处 `addObserver:` 改为注册真实实现的方法：
+  `interrupted:` / `routeChanged:` / `mediaReset:`。
+- 其余 build-93 的探针与崩溃落盘保留，便于后续验证。
+
+### 构建
+- CI：run `48301123541` / build `94`，<https://github.com/Chenlin8023/PetDFY-merged/actions/runs/48301123541>；全部 gate、selector parity（missing 0）、arm64e、artifact 通过；Release skipped。
+- 源码版测试包：`D:/WorkBudy/iOS-Tweaks/_scratch/PetDFY/current/PetDFY-source-latest.deb`
+  （原名 `com.ojbkclub.petdfy_0.1.9-merge2+build.94_iphoneos-arm64e.deb`）
+- SHA-256：`8d42399fedc22ef2b4a2433161bdae65eb0eafb21da41e9f66b08fef65b2d7c6`
+- dylib arm64e UUID：`91449def-244e-30cf-91a7-ea9d5b943311`
+- 同批 full：`com.chenlin8023.petdfy.full_1.2.1-2+full.94_iphoneos-arm64e.deb`，SHA-256 `ed417edc78c4d6bb25a57fcf7d2afb51808292a64a149b803c4eedf2141fe994`（不含本轮源码修复）。
+- 只读核验：包内 dylib 已无 `handleRouteChange` / `handleInterruption` 字符串，`routeChanged:` / `interrupted:` 各 1 处。
+
+### 实机验收点
+1. 长按应能完整走完 `[voice-q] call → started → beginReturn → cb bytes`，**不再重启**。
+2. 接着看 `[voice] 收到首批 PCM`；保持长按时输入框应逐步出现 partial 文字。
+3. 松手后 `[voice] complete ... transcriptLen>0` 把 final 回填输入框。
+4. 短按（1 秒内松手）应安静结束。
+5. 若还有异常：`/var/mobile/Media/petdfy-voice-crash.txt` 会继续记录新的线程/异常。
+
 ## 新会话接手顺序
 
 ```text
