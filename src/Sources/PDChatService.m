@@ -33,6 +33,8 @@
 #import "PDDiag.h"        /* PDDiagLog：发送链探针 */
 #import "PDPreferences.h"
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <math.h>
 
 @interface PDChatService ()
 // 0xb5b60：运行状态采样，下一批还原
@@ -57,6 +59,9 @@ static NSString *const kPDMaintenanceRequestKey  = @"DataMaintenanceRequest";
 static NSString *const kPDMaintenanceResultKey   = @"DataMaintenanceResult";
 static NSString *const kPDMaintenancePrefsDomain = @"com.susudear.petdfyprefs";
 static NSString *const kPDMaintenanceNotificationName = @"com.susudear.petdfy/command";
+
+static NSString *PDJSONClassName(id value);
+static id PDJSONSafeValue(id value, NSString **issue);
 
 static NSString *PDChatTextFromContent(id content) {
     if ([content isKindOfClass:[NSString class]]) return content;
@@ -620,16 +625,53 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
     rec[@"role"] = @"tool";
     if ([callId isKindOfClass:[NSString class]]) rec[@"tool_call_id"] = callId;
 
-    NSData *json = receipt ? [NSJSONSerialization dataWithJSONObject:receipt options:0 error:NULL] : nil;
-    rec[@"content"] = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"{}";
+    NSDictionary *sourceReceipt = [receipt isKindOfClass:[NSDictionary class]] ? receipt : @{};
+    id function = call[@"function"];
+    NSString *toolName = [function isKindOfClass:[NSDictionary class]]
+        && [function[@"name"] isKindOfClass:[NSString class]] ? function[@"name"] : @"unknown";
+    NSError *jsonError = nil;
+    NSException *jsonException = nil;
+    NSString *issueType = nil;
+    NSData *json = nil;
+    @try {
+        id safeReceipt = PDJSONSafeValue(sourceReceipt, &issueType);
+        if ([NSJSONSerialization isValidJSONObject:safeReceipt]) {
+            json = [NSJSONSerialization dataWithJSONObject:safeReceipt
+                                                   options:0
+                                                     error:&jsonError];
+        }
+    } @catch (NSException *exception) {
+        jsonException = exception;
+    }
+
+    NSString *content = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+    if (!content) {
+        NSString *safeToolName = [toolName stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        safeToolName = [safeToolName stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+        if (safeToolName.length > 64) safeToolName = [safeToolName substringToIndex:64];
+        PDDiagLog(@"[tool-json] failed tool=%@ receiptType=%@ issueType=%@ exception=%@ error=%@/%ld",
+                  safeToolName.length ? safeToolName : @"unknown",
+                  PDJSONClassName(receipt), issueType ?: @"unknown",
+                  jsonException.name ?: @"none", jsonError.domain ?: @"none",
+                  (long)jsonError.code);
+        content = @"{\"error\":\"tool result could not be serialized\"}";
+    } else if (issueType) {
+        NSString *safeToolName = [toolName stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        safeToolName = [safeToolName stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+        if (safeToolName.length > 64) safeToolName = [safeToolName substringToIndex:64];
+        PDDiagLog(@"[tool-json] normalized tool=%@ receiptType=%@ issueType=%@",
+                  safeToolName.length ? safeToolName : @"unknown",
+                  PDJSONClassName(receipt), issueType);
+    }
+    rec[@"content"] = content;
 
     [_mutableHistory addObject:rec];
     [self persistHistory];
 
     NSMutableDictionary *media = [self toolMedia];
     if ([media isKindOfClass:[NSMutableDictionary class]]) {
-        NSDictionary *entry = [receipt isKindOfClass:[NSDictionary class]] ? receipt : @{};
-        [media addEntriesFromDictionary:entry];
+        // Preserve the original receipt for screenshot/media handoff.
+        [media addEntriesFromDictionary:sourceReceipt];
         [media removeObjectForKey:@"transient"];
     }
 }
@@ -717,35 +759,81 @@ extern BOOL _PDAIImageRetryAllowed(id a, id b, id c);
 
 #pragma mark - 持久化
 
-/* JSON 序列化防御：历史事件里的 images 是 NSData（图片原始字节），
- * NSJSONSerialization 遇到 NSData 直接抛 NSInvalidArgumentException——
- * 异常发生在 storage 队列上无人接 → SIGABRT → 安全模式
- * （实机 build-56：发照片连崩 8 次，SpringBoard-2026-11-30-145650.ips，
- *   faulting queue = petdfy.chatservice.storage）。
- * 序列化前把 NSData 转 base64 字符串；其余不可序列化对象退回描述串。
- * 读取侧 PDAIImageContentParts 已兼容 NSString(base64) 条目。 */
-static id PDJSONSafeValue(id v) {
-    if ([v isKindOfClass:[NSData class]]) {
-        return [(NSData *)v base64EncodedStringWithOptions:0] ?: @"";
+/* JSON-safe values are used by both history persistence and tool receipts. */
+static NSString *PDJSONClassName(id value) {
+    return value ? (NSStringFromClass([value class]) ?: @"unknown") : @"nil";
+}
+
+static void PDJSONRecordIssue(NSString **issue, id value) {
+    if (issue && !*issue) *issue = PDJSONClassName(value);
+}
+
+static NSHashTable *PDJSONActiveContainers(void) {
+    NSPointerFunctionsOptions options = NSPointerFunctionsStrongMemory |
+                                       NSPointerFunctionsObjectPointerPersonality;
+    return [NSHashTable hashTableWithOptions:options];
+}
+
+static id PDJSONSafeValueImpl(id value, NSHashTable *active,
+                              NSUInteger depth, NSString **issue) {
+    if (!value) return [NSNull null];
+    if (value == [NSNull null] || [value isKindOfClass:[NSString class]]) return value;
+    if ([value isKindOfClass:[NSData class]]) {
+        PDJSONRecordIssue(issue, value);
+        return [(NSData *)value base64EncodedStringWithOptions:0] ?: @"";
     }
-    if ([v isKindOfClass:[NSArray class]]) {
-        NSMutableArray *out = [NSMutableArray arrayWithCapacity:[(NSArray *)v count]];
-        for (id item in (NSArray *)v) [out addObject:PDJSONSafeValue(item)];
-        return out;
+    if ([value isKindOfClass:[NSNumber class]]) {
+        if (isfinite([(NSNumber *)value doubleValue])) return value;
+        PDJSONRecordIssue(issue, value);
+        return [(NSNumber *)value stringValue] ?: @"non-finite number";
     }
-    if ([v isKindOfClass:[NSDictionary class]]) {
-        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)v count]];
-        for (id k in (NSDictionary *)v) {
-            id s = PDJSONSafeValue(((NSDictionary *)v)[k]);
-            if (s != nil) out[[NSString stringWithFormat:@"%@", k]] = s;
+    if ([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) {
+        if (depth >= 64) {
+            if (issue && !*issue) *issue = @"nesting depth exceeded";
+            return @"[maximum JSON depth exceeded]";
         }
-        return out;
+        if ([active containsObject:value]) {
+            if (issue && !*issue) *issue = @"cyclic container";
+            return @"[cyclic container]";
+        }
+
+        [active addObject:value];
+        id result = nil;
+        @try {
+            if ([value isKindOfClass:[NSArray class]]) {
+                NSMutableArray *out = [NSMutableArray arrayWithCapacity:[(NSArray *)value count]];
+                for (id item in (NSArray *)value) {
+                    [out addObject:PDJSONSafeValueImpl(item, active, depth + 1, issue) ?: [NSNull null]];
+                }
+                result = out;
+            } else {
+                NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)value count]];
+                for (id key in (NSDictionary *)value) {
+                    NSString *safeKey = [key isKindOfClass:[NSString class]]
+                        ? key : [NSString stringWithFormat:@"<%@>", PDJSONClassName(key)];
+                    if (![key isKindOfClass:[NSString class]]) PDJSONRecordIssue(issue, key);
+                    id item = PDJSONSafeValueImpl(((NSDictionary *)value)[key], active,
+                                                  depth + 1, issue);
+                    out[safeKey] = item ?: [NSNull null];
+                }
+                result = out;
+            }
+        } @finally {
+            [active removeObject:value];
+        }
+        return result;
     }
-    if (!v || [v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSNumber class]] ||
-        [v isKindOfClass:[NSNull class]] || CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID()) {
-        return v;
+
+    PDJSONRecordIssue(issue, value);
+    @try {
+        return [NSString stringWithFormat:@"%@", value];
+    } @catch (__unused NSException *exception) {
+        return [NSString stringWithFormat:@"<%@>", PDJSONClassName(value)];
     }
-    return [NSString stringWithFormat:@"%@", v];
+}
+
+static id PDJSONSafeValue(id value, NSString **issue) {
+    return PDJSONSafeValueImpl(value, PDJSONActiveContainers(), 0, issue);
 }
 
 - (void)persistHistory {
@@ -755,7 +843,7 @@ static id PDJSONSafeValue(id v) {
     NSObject<OS_dispatch_queue> *q = [self storageQueue];
     if (!destination) return;
     dispatch_async(q ?: dispatch_get_main_queue(), ^{
-        id payload = PDJSONSafeValue(@{ @"messages": snapshot ?: @[] });
+        id payload = PDJSONSafeValue(@{ @"messages": snapshot ?: @[] }, NULL);
         NSData *json = [NSJSONSerialization dataWithJSONObject:payload
                                                        options:0
                                                          error:NULL];
