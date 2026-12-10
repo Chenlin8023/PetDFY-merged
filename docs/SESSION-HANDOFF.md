@@ -647,6 +647,28 @@ PetDFY.dylib+0x834c0   ← startWithLanguage: 的 dispatch 块
 3. 回归：录音点击启停、3 秒静音收尾、10–120 秒滑条上限、多次语音稳定；输入框与键盘避让不回归。
 4. 素材导入器未改；不合并 main、不建 Release/tag、不更新源站。
 
+## build-103 实机事件：安全模式 + 内核 panic（2026-12-10，本轮收工）
+
+### 用户报告
+安装 build-103 后测试截图：出现严重错误 → 进安全模式 → 退出后桌面只剩背景、无应用图标与状态栏、控制中心打不开设置 → 强制重启恢复。附三份崩溃文件 + 运行日志 `petdfy-diag(1).txt`。
+
+### 诊断结论（诚实口径）
+- 三份崩溃文件里 `petdfy`/`mobilesubstrate`/`ellekit`/`substitute`/`substrate` 出现次数**全为 0**。
+- `panic-full-…025117.ips`（bug_type 210）：**内核态 use-after-free**，`kernel_task`(pid 0) 在「threads」区释放后重放，背板全为内核地址，无任何用户态/PetDFY 帧。进程表里 kernel_task 含 `IOHIDResourceDeviceUserClient` 线程（HID 用户态客户端的内核侧线程，任何 HID 用户客户端在用时都会存在，不能据此归因）。
+- `ExcUserFault_Spotlight-…025001.ips`（bug_type 308）：Spotlight 进程 libxpc `EXC_GUARD`(namespc 7 / reason 9) 故障，与 PetDFY 无关。
+- `ResetCounter-…025134.ips`（bug_type 115）：仅重启计数标记，非崩溃。
+- 运行日志 `diag(1)`：**截图实际成功**（`screenshot ok=1` + `handoff bytes=141029`），PetDFY 无异常；但 18:49:26–18:50:46 反复 bootstrap（pid 27811→27880→27907→27941→27981），即反复 respring；随后 18:50:01 Spotlight 故障、18:51:17 内核 panic、18:51:34 重启。
+
+### 判定
+- build-103 三处改动均为高层 ObjC（字典参数 / 删重复触摸 / 剥离历史图片），**不能直接造成内核 threads 区 use-after-free**；内核 panic 更符合 RootHide 半越狱（内核 exploit）+ iOS 17.2.1 已知内核不稳。
+- 但**不能 100% 排除间接诱因**：respring 循环紧跟截图测试开始；且**无 SpringBoard 崩溃 .ips**（用户确认 `SpringBoard-2026-12-10-*.ips` 未生成），无法一锤定音确认 PetDFY 是否曾打崩 SpringBoard 并触发连锁。
+
+### 待办（留给后续会话）
+1. 若后续拿到 SpringBoard 崩溃 .ips，按镜像 UUID 对上号再判定；否则维持「内核 panic 归因于越狱环境/内核层」结论。
+2. 建议在 RootHide 设备上**不要频繁压测 HID 注入类设备工具**（tap/swipe/长按/双击/拖拽/input_text 等）。
+3. 可选加固：给设备操控加「只读 / 注入」分级总开关——默认只开只读类（截图/读屏/get_ui_elements/list_apps/get_frontmost_app 等），HID 注入类默认关。**未实施**，需用户确认再做。
+4. 素材导入器仍未修（`extract failed (123 files, err=structure)` 持续出现，本轮未触碰）。
+
 ## 新会话接手顺序
 
 ```text

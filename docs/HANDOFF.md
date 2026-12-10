@@ -1,7 +1,7 @@
 # PetDFY（大肥鱼）增强开发交接文档
 
 > 面向新会话的完整交接：接手逆向、重做设置面板与布局、借鉴 dsh-go 融合前必读。
-> 当前轮次接头记录：[`SESSION-HANDOFF.md`](SESSION-HANDOFF.md)（build-103：点按变长按/list_apps/截图一次性修复，CI 和本地验包通过、待实机）。新会话先读该文件，再按本文历史背景接手。
+> 当前轮次接头记录：[`SESSION-HANDOFF.md`](SESSION-HANDOFF.md)（build-103 交付后实机出现安全模式 + 内核 panic，已诊断：截图实际成功、内核 panic 归因于越狱环境/内核层，无 SpringBoard .ips 定谳，本轮收工）。新会话先读该文件，再按本文历史背景接手。
 > 最后更新：2026-12-09。当前任务为 **0.1.9-merge2 源码修复**，测试产物统一 `_scratch/PetDFY/current/PetDFY-source-latest.deb`。下方 full 基座策略与项目快照为历史背景，不能据此替换本轮源码测试包。
 
 ---
